@@ -2676,6 +2676,10 @@ namespace stream {
     /**
      * @brief Return the paired client certificate for this session.
      */
+    std::shared_ptr<session_trace::recording_t> trace(session_t &session) {
+      return session.trace;
+    }
+
     const std::string &client_cert(session_t &session) {
       return session.client_cert;
     }

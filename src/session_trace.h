@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -60,6 +61,21 @@ namespace session_trace {
    * @brief Largest part a client may send, once decompressed.
    */
   inline constexpr std::size_t max_part_bytes {512ull * 1024 * 1024};
+
+  /**
+   * @brief Most files a plugin may attach to a session.
+   */
+  inline constexpr std::size_t max_attachment_files {100};
+
+  /**
+   * @brief Largest a plugin's attachments to a session may be altogether.
+   */
+  inline constexpr std::uintmax_t max_attachment_bytes {256ull * 1024 * 1024};
+
+  /**
+   * @brief Folder in a session's folder that plugins' attachments are kept in, one folder for each plugin.
+   */
+  inline constexpr std::string_view attachments_folder {"attachments"};
 
   /**
    * @brief Name of the file holding a session's description.
@@ -273,9 +289,69 @@ namespace session_trace {
   std::optional<std::string> inflate_stream(std::string_view compressed, std::size_t max_size, bool *too_large = nullptr);
 
   /**
-   * @brief Forget every session that may still receive parts. For tests.
+   * @brief Forget every session that may still receive parts, and which sessions were complete. For tests.
    */
   void reset_store();
+
+  /**
+   * @brief Called once a session's trace is complete, on a thread of its own.
+   *
+   * @details A trace is complete once the client's log came, the last part it sends; when the session ends, if the
+   *          client didn't ask for the trace and so sends nothing; or once the upload window has passed after the
+   *          end. Each session's trace is complete once. The arguments are the session's folder and its ID.
+   */
+  using complete_callback_t = std::function<void(const std::filesystem::path &folder, const std::string &id)>;
+
+  /**
+   * @brief Set what is called once a session's trace is complete, such as to run plugins' session trace scripts.
+   *
+   * @param callback The callback, or empty for none.
+   */
+  void set_complete_callback(complete_callback_t callback);
+
+  /**
+   * @brief Call the complete callback again for a stored session, such as after a plugin that adds to it failed.
+   *
+   * @param root Folder the sessions are kept in.
+   * @param name Folder name of the session.
+   * @return `true` when the callback was started, on a thread of its own; `false` when there is no such session, it
+   *         has no ID, or there is no callback.
+   */
+  bool complete_again(const std::filesystem::path &root, std::string_view name);
+
+  /**
+   * @brief Set how long after a session ends its trace is complete when the client never sent its log. For tests.
+   *
+   * @param delay The delay. upload_window by default.
+   */
+  void set_completion_delay_for_testing(std::chrono::milliseconds delay);
+
+  /**
+   * @brief Attach what a plugin made of a session's trace, such as the analysis of a latency test run during it.
+   *
+   * @details The files in `source`, its folders included, are copied to `attachments/<plugin>/` in the session's
+   *          folder, replacing what the plugin attached before. Links are skipped, and copying stops at
+   *          max_attachment_files files or max_attachment_bytes. The plugin's description of them is kept in
+   *          `session.json` under `attachments`, with `files` listing what was copied.
+   *
+   * @param folder The session's folder.
+   * @param plugin_id ID of the plugin.
+   * @param source Folder the plugin wrote its files to. It may be missing when there are none.
+   * @param description What the plugin said of them, an object.
+   * @return The files copied, as paths relative to the plugin's attachments folder with `/` between folders.
+   */
+  std::vector<std::string> attach(const std::filesystem::path &folder, std::string_view plugin_id, const std::filesystem::path &source, const nlohmann::json &description);
+
+  /**
+   * @brief Find a file in a stored session's folder, without leaving it.
+   *
+   * @param root Folder the sessions are kept in.
+   * @param name Folder name of the session.
+   * @param relative Path inside the folder with `/` between folders, each part letters, digits, `.`, `-` or `_`,
+   *                 not starting with `.`.
+   * @return The file, or nothing if the path isn't allowed or isn't a regular file.
+   */
+  std::optional<std::filesystem::path> find_file(const std::filesystem::path &root, std::string_view name, std::string_view relative);
 
   /**
    * @brief A stored session, as listed in the web UI.
@@ -284,8 +360,8 @@ namespace session_trace {
     std::string name;  ///< Folder name.
     nlohmann::json manifest;  ///< The session's description, or empty if it has none.
     nlohmann::json summary;  ///< Where frames spent their time, or empty until the client's pacing trace came. See session_summary.h.
-    std::vector<std::string> files;  ///< Files in the folder.
-    std::uintmax_t bytes = 0;  ///< Size of the folder.
+    std::vector<std::string> files;  ///< Files directly in the folder.
+    std::uintmax_t bytes = 0;  ///< Size of the folder, attachments included.
   };
 
   /**
@@ -321,7 +397,7 @@ namespace session_trace {
    *
    * @param root Folder the sessions are kept in.
    * @param max_sessions How many sessions to keep.
-   * @param max_bytes How large they may be altogether. The newest session is always kept.
+   * @param max_bytes How large they may be altogether, attachments included. The newest session is always kept.
    */
   void prune(const std::filesystem::path &root, std::size_t max_sessions = keep_sessions, std::uintmax_t max_bytes = keep_bytes);
 
@@ -329,7 +405,8 @@ namespace session_trace {
    * @brief Pack a session's files into a zip file.
    *
    * @param folder The session's folder.
-   * @return The zip file, with each file deflated, or nothing if the folder couldn't be read.
+   * @return The zip file, with each file deflated and attachments in their folders, or nothing if the folder
+   *         couldn't be read.
    */
   std::optional<std::string> zip_folder(const std::filesystem::path &folder);
 }  // namespace session_trace

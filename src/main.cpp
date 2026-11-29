@@ -41,6 +41,7 @@
 #include "plugins.h"
 #include "process.h"
 #include "rtsp.h"
+#include "session_trace.h"
 #include "system_tray.h"
 #include "upnp.h"
 #include "video.h"
@@ -468,6 +469,12 @@ int main(int argc, char *argv[]) {
   // A bundled plugin like xgpad that was updated at startup only takes effect after a restart
   plugins::set_restart_callback([]() {
     platf::restart();
+  });
+  // Plugins add to a session's trace once it is complete, such as the analysis of a latency test run during it
+  session_trace::set_complete_callback([](const std::filesystem::path &folder, const std::string &id) {
+    plugins::run_session_trace_scripts(folder, id, [&folder](const plugins::session_trace_result_t &result) {
+      session_trace::attach(folder, result.id, result.output_dir, result.description);
+    });
   });
   proc::refresh(config::stream.file_apps);
   // After the callback is set, so the applications pick up each plugin as its reinstall finishes.

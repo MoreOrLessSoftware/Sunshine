@@ -147,12 +147,30 @@
               <!-- Size and actions, for both lines -->
               <small class="text-muted text-nowrap">{{ formatBytes(trace.bytes) }}</small>
               <div class="d-flex gap-2 text-nowrap">
+                <button class="btn btn-sm btn-outline-secondary" v-if="trace.manifest.id" :disabled="rerunning.includes(trace.name)" @click="rerunPlugins(trace)" :title="$t('troubleshooting.traces_rerun')">
+                  <rotate-ccw :size="16" class="icon"></rotate-ccw>
+                </button>
                 <a class="btn btn-sm btn-outline-primary" :href="'./api/traces/' + trace.name + '/zip'" :title="$t('troubleshooting.traces_download')">
                   <download :size="16" class="icon"></download>
                 </a>
                 <button class="btn btn-sm btn-outline-danger" @click="deleteTrace(trace)" :title="$t('troubleshooting.traces_delete')">
                   <trash-2 :size="16" class="icon"></trash-2>
                 </button>
+              </div>
+            </div>
+            <!-- What plugins added, such as latency tests run during the session -->
+            <div class="border-start border-2 ps-2 mt-2" v-for="item in traceAttachments(trace)" :key="item.key">
+              <div class="d-flex flex-wrap align-items-baseline column-gap-2 small">
+                <span class="fw-semibold">{{ item.title }}</span>
+                <span class="text-muted" v-if="item.name">{{ item.name }}</span>
+                <a v-if="item.link" :href="item.link" target="_blank" rel="noopener">{{ item.linkLabel }}</a>
+              </div>
+              <div class="d-flex flex-wrap column-gap-4 row-gap-1 mt-1" v-if="item.values.length">
+                <div v-for="value in item.values" :key="value.label">
+                  <div class="text-muted" style="font-size: 0.75rem">{{ value.label }}</div>
+                  <div class="fw-semibold">{{ value.value }}</div>
+                  <div class="text-muted" style="font-size: 0.75rem" v-if="value.detail">{{ value.detail }}</div>
+                </div>
               </div>
             </div>
             <!-- Where frames spent their time -->
@@ -288,6 +306,7 @@
           logs: 'Loading...',
           traces: [],
           expandedTrace: null,
+          rerunning: [],
           logFilter: null,
           logInterval: null,
           portalResetPressed: false,
@@ -441,6 +460,25 @@
               this.traces = r.traces || [];
             });
         },
+        rerunPlugins(trace) {
+          this.rerunning.push(trace.name);
+          apiFetch("./api/traces/" + trace.name + "/plugins", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json"
+            },
+          }).then((r) => {
+            if (r.status === 200) {
+              notify.info(this.$t('troubleshooting.traces_rerun_started'));
+            }
+          }).finally(() => {
+            // Plugins can take a while, such as to analyse a recording, so look again in a minute
+            setTimeout(() => {
+              this.rerunning = this.rerunning.filter((name) => name !== trace.name);
+              this.refreshTraces();
+            }, 60000);
+          });
+        },
         deleteTrace(trace) {
           if (!window.confirm(this.$t('troubleshooting.traces_delete_confirm', { name: trace.name }))) {
             return;
@@ -488,6 +526,28 @@
             return null;
           }
           return `p50 ${this.formatMs(stage.p50_us)} · p95 ${this.formatMs(stage.p95_us)}`;
+        },
+        traceAttachments(trace) {
+          // As plugins described them, each item's link to a file it attached
+          const attachments = trace.manifest.attachments || {};
+          const items = [];
+          for (const [plugin, attached] of Object.entries(attachments)) {
+            const folder = plugin.replace(/[^A-Za-z0-9_-]/g, '_');
+            const files = attached.files || [];
+            (attached.items || []).forEach((item, index) => {
+              const link = typeof item.link === 'string' && files.includes(item.link) ?
+                `./api/traces/${trace.name}/files/attachments/${folder}/${item.link}` : null;
+              items.push({
+                key: `${plugin}-${index}`,
+                title: attached.title || plugin,
+                name: item.name,
+                values: (item.values || []).filter((v) => v && v.label && v.value !== undefined),
+                link,
+                linkLabel: item.link_label || this.$t('troubleshooting.traces_open'),
+              });
+            });
+          }
+          return items;
         },
         traceStages(trace) {
           const stages = trace.summary?.stages || {};

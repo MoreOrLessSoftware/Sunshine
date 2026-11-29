@@ -77,6 +77,16 @@ namespace plugins {
   constexpr std::size_t MAX_STATUS_FILE_SIZE = 256 * 1024;
 
   /**
+   * @brief Largest description, in bytes, a session trace script may write.
+   */
+  constexpr std::size_t MAX_SESSION_TRACE_FILE_SIZE = 64 * 1024;
+
+  /**
+   * @brief Longest a session trace script may run, such as to analyse the latency tests run during a session.
+   */
+  constexpr std::chrono::milliseconds SESSION_TRACE_TIMEOUT = std::chrono::minutes(15);
+
+  /**
    * @brief Most notices a status script may report.
    */
   constexpr std::size_t MAX_NOTICES = 10;
@@ -141,6 +151,7 @@ namespace plugins {
     std::string disconnect_script;  ///< Runs when the last client leaves the application running.
     std::string apply;  ///< Puts changed options into effect when they are saved. Always runs elevated.
     std::string status;  ///< Reports the plugin's state and notices for the web UI. Runs as the signed-in user.
+    std::string session_trace;  ///< Adds to a session's trace once it is complete. Runs as the signed-in user.
   };
 
   /**
@@ -894,6 +905,31 @@ namespace plugins {
    *         `plugin_name` added. Empty when no user is signed in.
    */
   nlohmann::json plugin_notices();
+
+  /**
+   * @brief What a plugin's session trace script made of a session's trace.
+   */
+  struct session_trace_result_t {
+    std::string id;  ///< The plugin's ID.
+    std::filesystem::path output_dir;  ///< Folder the script wrote its files to, to be attached to the session.
+    nlohmann::json description;  ///< What the script wrote of them, an object.
+  };
+
+  /**
+   * @brief Run the session trace script of every installed, active plugin that has one, for a complete session trace.
+   *
+   * Each script runs as the signed-in user, one after another, in the `session-trace` folder of the plugin's data
+   * folder, which the plugin's install script lets users write to, with `SUNSHINE_SESSION_TRACE_ID`,
+   * `SUNSHINE_SESSION_TRACE_DIR` (the session's folder, to read), `SUNSHINE_SESSION_TRACE_OUTPUT_DIR` (an empty folder
+   * for files to attach to the session) and `SUNSHINE_PLUGIN_RESULT_FILE`, where it writes a JSON object describing
+   * them. A script that fails, writes no object or runs longer than SESSION_TRACE_TIMEOUT adds nothing. Nothing runs
+   * while no user is signed in.
+   *
+   * @param folder The session's folder.
+   * @param trace_id The session's trace ID.
+   * @param on_result Called with each script's result, before its output folder is removed.
+   */
+  void run_session_trace_scripts(const std::filesystem::path &folder, const std::string &trace_id, const std::function<void(const session_trace_result_t &)> &on_result);
 
   /**
    * @brief Return the HTML file of a plugin's panel.

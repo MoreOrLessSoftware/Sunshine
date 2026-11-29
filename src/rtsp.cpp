@@ -673,6 +673,18 @@ namespace rtsp_stream {
      * @param cert PEM certificate of the client.
      * @return `true` when a session's client certificate matches.
      */
+    std::shared_ptr<session_trace::recording_t> trace_for_cert(std::string_view cert) {
+      auto lg = _session_slots.lock();
+      for (const auto &slot : *_session_slots) {
+        if (stream::session::client_cert(*slot) == cert) {
+          if (auto trace = stream::session::trace(*slot)) {
+            return trace;
+          }
+        }
+      }
+      return nullptr;
+    }
+
     bool has_cert(std::string_view cert) {
       auto lg = _session_slots.lock();
       return std::ranges::any_of(*_session_slots, [cert](const auto &slot) {
@@ -787,6 +799,10 @@ namespace rtsp_stream {
 
   bool has_session_for_cert(std::string_view cert) {
     return !cert.empty() && server.has_cert(cert);
+  }
+
+  std::shared_ptr<session_trace::recording_t> session_trace_for_cert(std::string_view cert) {
+    return cert.empty() ? nullptr : server.trace_for_cert(cert);
   }
 
   /**

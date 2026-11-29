@@ -1817,6 +1817,10 @@ namespace nvhttp {
       context.client_name = last_verified_client_name;
       context.client_uuid = last_verified_client_uuid;
     }
+    if (const auto trace = rtsp_stream::session_trace_for_cert(cert)) {
+      context.session_trace_id = trace->id();
+      context.session_trace_dir = trace->folder().string();
+    }
     if (!rtsp_stream::has_session_for_cert(cert)) {
       write_json(response, SimpleWeb::StatusCode::client_error_forbidden, {{"status", "error"}, {"message", "Commands only run while streaming"}});
       return;

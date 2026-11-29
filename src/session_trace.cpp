@@ -8,8 +8,10 @@
 #include <ctime>
 #include <format>
 #include <map>
+#include <set>
 #include <sstream>
 #include <system_error>
+#include <thread>
 
 // lib includes
 #include <zlib.h>
@@ -37,8 +39,60 @@ namespace session_trace {
       std::optional<std::chrono::steady_clock::time_point> ended;  ///< When the session ended, if it has.
     };
 
-    std::mutex store_mutex;  ///< Guards the store.
+    std::mutex store_mutex;  ///< Guards the store, the completed sessions and the callback.
     std::map<std::string, entry_t, std::less<>> store;  ///< Sessions by trace ID.
+    std::set<std::string, std::less<>> completed;  ///< Sessions whose traces are complete, by trace ID.
+    complete_callback_t complete_callback;  ///< Called once a session's trace is complete.
+    std::chrono::milliseconds completion_delay = upload_window;  ///< How long after the end a trace is complete without the client's log.
+
+    /**
+     * @brief Note that a session's trace is complete, and call the callback the first time, on a thread of its own.
+     *
+     * @param id The session's trace ID.
+     * @param folder The session's folder.
+     */
+    void complete(const std::string &id, const fs::path &folder) {
+      complete_callback_t callback;
+      {
+        std::lock_guard lock {store_mutex};
+        if (!completed.insert(id).second) {
+          return;
+        }
+        callback = complete_callback;
+      }
+      if (callback) {
+        std::thread([callback = std::move(callback), folder, id]() {
+          callback(folder, id);
+        }).detach();
+      }
+    }
+
+    /**
+     * @brief Check a path inside a session's folder.
+     *
+     * @param relative The path, with `/` between folders.
+     * @return `true` when every part is letters, digits, `.`, `-` or `_`, and none starts with `.`.
+     */
+    bool is_safe_relative(std::string_view relative) {
+      if (relative.empty() || relative.size() > 512) {
+        return false;
+      }
+      std::size_t start = 0;
+      while (start <= relative.size()) {
+        const auto slash = relative.find('/', start);
+        const auto part = relative.substr(start, slash == std::string_view::npos ? std::string_view::npos : slash - start);
+        if (part.empty() || part.front() == '.' || !std::ranges::all_of(part, [](char c) {
+              return std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == '_';
+            })) {
+          return false;
+        }
+        if (slash == std::string_view::npos) {
+          return true;
+        }
+        start = slash + 1;
+      }
+      return false;
+    }
 
     /**
      * @brief Format a time as local time.
@@ -311,14 +365,34 @@ namespace session_trace {
     }
 
     const auto now = std::chrono::system_clock::now();
-    std::lock_guard lock {store_mutex};
-    if (auto it = store.find(_id); it != store.end()) {
-      it->second.ended = std::chrono::steady_clock::now();
-      it->second.manifest["ended"] = readable_time(now);
-      it->second.manifest["ended_unix_ms"] = unix_ms(now);
-      it->second.manifest["host_frames"] = rows;
-      write_manifest(it->second);
+    bool client_sends_parts = false;
+    {
+      std::lock_guard lock {store_mutex};
+      if (auto it = store.find(_id); it != store.end()) {
+        it->second.ended = std::chrono::steady_clock::now();
+        it->second.manifest["ended"] = readable_time(now);
+        it->second.manifest["ended_unix_ms"] = unix_ms(now);
+        it->second.manifest["host_frames"] = rows;
+        write_manifest(it->second);
+        client_sends_parts = it->second.manifest.value("client_requested", false);
+      }
     }
+
+    // A client that asked for the trace sends its parts once the stream ends, the log last. Otherwise nothing more
+    // is coming, and a client that never sends its log has had its chance once the upload window has passed.
+    if (!client_sends_parts) {
+      complete(_id, _folder);
+      return;
+    }
+    std::chrono::milliseconds delay;
+    {
+      std::lock_guard lock {store_mutex};
+      delay = completion_delay;
+    }
+    std::thread([id = _id, folder = _folder, delay]() {
+      std::this_thread::sleep_for(delay);
+      complete(id, folder);
+    }).detach();
   }
 
   std::shared_ptr<recording_t> begin(const fs::path &root, const start_info_t &start, int min_log_level, std::chrono::system_clock::time_point now) {
@@ -458,11 +532,15 @@ namespace session_trace {
     };
     write_manifest(entry);
 
-    // With the client's pacing trace, where frames spent their time can be worked out
+    // With the client's pacing trace, where frames spent their time can be worked out. The log is the last part
+    // the client sends, which completes the trace.
+    const auto folder = entry.folder;
+    const auto trace_id = it->first;
+    lock.unlock();
     if (part == part_e::client_pacing) {
-      const auto folder = entry.folder;
-      lock.unlock();
       write_summary(folder);
+    } else {
+      complete(trace_id, folder);
     }
     return upload_result_e::stored;
   }
@@ -470,6 +548,122 @@ namespace session_trace {
   void reset_store() {
     std::lock_guard lock {store_mutex};
     store.clear();
+    completed.clear();
+  }
+
+  void set_complete_callback(complete_callback_t callback) {
+    std::lock_guard lock {store_mutex};
+    complete_callback = std::move(callback);
+  }
+
+  bool complete_again(const fs::path &root, std::string_view name) {
+    const auto folder = find(root, name);
+    if (!folder) {
+      return false;
+    }
+    std::ifstream file {*folder / manifest_file, std::ios::binary};
+    const auto manifest = file ? nlohmann::json::parse(file, nullptr, false) : nlohmann::json {};
+    const auto id = manifest.is_object() ? manifest.value("id", std::string {}) : std::string {};
+    if (id.empty()) {
+      return false;
+    }
+
+    complete_callback_t callback;
+    {
+      std::lock_guard lock {store_mutex};
+      callback = complete_callback;
+      completed.insert(id);
+    }
+    if (!callback) {
+      return false;
+    }
+    std::thread([callback = std::move(callback), folder = *folder, id]() {
+      callback(folder, id);
+    }).detach();
+    return true;
+  }
+
+  void set_completion_delay_for_testing(std::chrono::milliseconds delay) {
+    std::lock_guard lock {store_mutex};
+    completion_delay = delay;
+  }
+
+  std::vector<std::string> attach(const fs::path &folder, std::string_view plugin_id, const fs::path &source, const nlohmann::json &description) {
+    const auto target = folder / attachments_folder / safe_name(plugin_id, 64);
+    std::error_code ec;
+    fs::remove_all(target, ec);
+
+    std::vector<std::string> copied;
+    std::uintmax_t bytes = 0;
+    if (fs::is_directory(source, ec)) {
+      std::vector<fs::path> files;
+      // Links aren't followed, so a plugin can only attach what it wrote itself
+      for (fs::recursive_directory_iterator it {source, fs::directory_options::none, ec}, end; !ec && it != end; it.increment(ec)) {
+        if (std::error_code status_ec; it->is_regular_file(status_ec) && !it->is_symlink(status_ec)) {
+          files.push_back(it->path());
+        }
+      }
+      std::ranges::sort(files);
+
+      for (const auto &file : files) {
+        const auto relative = file.lexically_relative(source);
+        auto relative_text = relative.generic_string();
+        std::error_code size_ec;
+        const auto size = fs::file_size(file, size_ec);
+        if (size_ec || !is_safe_relative(relative_text)) {
+          continue;
+        }
+        if (copied.size() >= max_attachment_files || bytes + size > max_attachment_bytes) {
+          BOOST_LOG(warning) << "Plugin ["sv << plugin_id << "] attached more to session trace "sv << folder.filename().string() << " than is kept"sv;
+          break;
+        }
+        std::error_code copy_ec;
+        fs::create_directories((target / relative).parent_path(), copy_ec);
+        fs::copy_file(file, target / relative, fs::copy_options::overwrite_existing, copy_ec);
+        if (!copy_ec) {
+          bytes += size;
+          copied.push_back(std::move(relative_text));
+        }
+      }
+    }
+
+    auto entry = description.is_object() ? description : nlohmann::json::object();
+    entry["files"] = copied;
+
+    std::lock_guard lock {store_mutex};
+    const auto in_store = std::ranges::find_if(store, [&folder](const auto &item) {
+      return item.second.folder == folder;
+    });
+    if (in_store != store.end()) {
+      in_store->second.manifest["attachments"][std::string {plugin_id}] = entry;
+      write_manifest(in_store->second);
+    } else {
+      // The session's upload window has passed: its description is only on disk
+      entry_t stored;
+      stored.folder = folder;
+      std::ifstream file {folder / manifest_file, std::ios::binary};
+      stored.manifest = file ? nlohmann::json::parse(file, nullptr, false) : nlohmann::json::object();
+      if (!stored.manifest.is_object()) {
+        stored.manifest = nlohmann::json::object();
+      }
+      file.close();
+      stored.manifest["attachments"][std::string {plugin_id}] = entry;
+      write_manifest(stored);
+    }
+    return copied;
+  }
+
+  std::optional<fs::path> find_file(const fs::path &root, std::string_view name, std::string_view relative) {
+    const auto folder = find(root, name);
+    if (!folder || !is_safe_relative(relative)) {
+      return std::nullopt;
+    }
+    const auto path = *folder / fs::path {std::string {relative}};
+    std::error_code ec;
+    if (!fs::is_regular_file(fs::symlink_status(path, ec)) || ec) {
+      return std::nullopt;
+    }
+    return path;
   }
 
   std::vector<summary_t> list(const fs::path &root) {
@@ -482,13 +676,10 @@ namespace session_trace {
       for (fs::directory_iterator it {folder, ec}, end; !ec && it != end; it.increment(ec)) {
         if (std::error_code file_ec; it->is_regular_file(file_ec)) {
           summary.files.push_back(it->path().filename().string());
-          const auto size = it->file_size(file_ec);
-          if (!file_ec) {
-            summary.bytes += size;
-          }
         }
       }
       std::ranges::sort(summary.files);
+      summary.bytes = folder_bytes(folder);
 
       const auto read_json = [&folder](std::string_view name) {
         std::ifstream file {folder / name, std::ios::binary};
@@ -555,8 +746,8 @@ namespace session_trace {
   std::optional<std::string> zip_folder(const fs::path &folder) {
     std::vector<fs::path> files;
     std::error_code ec;
-    for (fs::directory_iterator it {folder, ec}, end; !ec && it != end; it.increment(ec)) {
-      if (std::error_code file_ec; it->is_regular_file(file_ec)) {
+    for (fs::recursive_directory_iterator it {folder, ec}, end; !ec && it != end; it.increment(ec)) {
+      if (std::error_code file_ec; it->is_regular_file(file_ec) && !it->is_symlink(file_ec)) {
         files.push_back(it->path());
       }
     }
@@ -591,7 +782,7 @@ namespace session_trace {
         return std::nullopt;
       }
 
-      const auto name = path.filename().string();
+      const auto name = path.lexically_relative(folder).generic_string();
       const auto crc = static_cast<std::uint32_t>(crc32(crc32(0, nullptr, 0), reinterpret_cast<const Bytef *>(data.data()), static_cast<uInt>(data.size())));
       const auto offset = static_cast<std::uint32_t>(zip.size());
 

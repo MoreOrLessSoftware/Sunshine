@@ -262,6 +262,10 @@ namespace client_commands {
       if (!context.app_name.empty()) {
         env["SUNSHINE_APP_NAME"] = context.app_name;
       }
+      if (!context.session_trace_id.empty()) {
+        env["SUNSHINE_SESSION_TRACE_ID"] = context.session_trace_id;
+        env["SUNSHINE_SESSION_TRACE_DIR"] = context.session_trace_dir;
+      }
       for (const auto &[name, value] : command.env) {
         env[name] = value;
       }

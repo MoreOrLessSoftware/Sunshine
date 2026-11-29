@@ -5180,3 +5180,115 @@ TEST_F(PluginsLaunchTest, AFailedConnectCommandIsReportedRightAway) {
 TEST(PluginsNotifyTest, CommandsThatAreNotFromAPluginAreNotReported) {
   EXPECT_FALSE(proc::notify_plugin_failure(proc::cmd_t {"do", "undo", false}));
 }
+
+/**
+ * @brief Test fixture with installed plugins that add to session traces.
+ */
+class PluginsSessionTraceScriptTest: public PluginsTest {
+protected:
+  void SetUp() override {
+    PluginsTest::SetUp();
+    for (const auto *id : {"a", "inactive"}) {
+      write_plugin(builtin_dir, id, {{"id", id}, {"scripts", {{"session_trace", "trace.ps1"}}}});
+    }
+    write_plugin(builtin_dir, "plain", {{"id", "plain"}});
+    write_text(state_file, R"({"plugins":{
+      "a":{"installed":true,"active":true},
+      "inactive":{"installed":true,"active":false},
+      "plain":{"installed":true,"active":true}
+    }})");
+    plugins::load(paths());
+  }
+
+  /**
+   * @brief Make the script runner write a result and an attached file, then exit.
+   *
+   * @param result Text the script writes as its result, or nothing.
+   * @param exit_code Exit code the script returns.
+   */
+  void scripts_write(std::optional<std::string> result, int exit_code = 0) {
+    plugins::set_script_runner_for_testing([this, result, exit_code](const std::string &command, bool elevated, const std::map<std::string, std::string> &env, const fs::path &working_dir, const fs::path &log_file, std::stop_token) {
+      {
+        std::scoped_lock lock {calls_mutex};
+        calls.push_back({command, elevated, env, working_dir, log_file});
+      }
+      write_text(fs::path(env.at("SUNSHINE_SESSION_TRACE_OUTPUT_DIR")) / "report.html", "<p>report</p>");
+      if (result) {
+        write_text(fs::path(env.at("SUNSHINE_PLUGIN_RESULT_FILE")), *result);
+      }
+      return exit_code;
+    });
+  }
+
+  /**
+   * @brief Run the scripts for a session, collecting their results.
+   *
+   * @return Each result, with the files its output folder held when it was reported.
+   */
+  std::vector<std::pair<plugins::session_trace_result_t, std::vector<std::string>>> run() {
+    std::vector<std::pair<plugins::session_trace_result_t, std::vector<std::string>>> results;
+    plugins::run_session_trace_scripts(fs::path("C:/traces/session"), "TRACE-ID", [&results](const plugins::session_trace_result_t &result) {
+      std::vector<std::string> files;
+      for (const auto &entry : fs::directory_iterator(result.output_dir)) {
+        files.push_back(entry.path().filename().string());
+      }
+      results.emplace_back(result, files);
+    });
+    return results;
+  }
+};
+
+TEST_F(PluginsSessionTraceScriptTest, RunsTheScriptOfEachActivePluginAsTheUser) {
+  scripts_write(R"({"title":"Latency test","items":[]})");
+  const auto results = run();
+
+  ASSERT_EQ(results.size(), 1);
+  EXPECT_EQ(results[0].first.id, "a");
+  EXPECT_EQ(results[0].first.description["title"], "Latency test");
+  EXPECT_EQ(results[0].second, std::vector<std::string> {"report.html"});
+  // The output folder goes once its files were taken
+  EXPECT_FALSE(fs::exists(results[0].first.output_dir));
+
+  ASSERT_EQ(calls.size(), 1);
+  const auto &call = calls[0];
+  EXPECT_EQ(call.command, plugins::script_command(builtin_dir / "a" / "trace.ps1"));
+  EXPECT_FALSE(call.elevated);
+  EXPECT_EQ(call.env.at("SUNSHINE_SESSION_TRACE_ID"), "TRACE-ID");
+  EXPECT_EQ(fs::path(call.env.at("SUNSHINE_SESSION_TRACE_DIR")), fs::path("C:/traces/session").make_preferred());
+  EXPECT_EQ(call.working_dir, data_dir / "a" / "session-trace");
+  EXPECT_EQ(fs::path(call.env.at("SUNSHINE_SESSION_TRACE_OUTPUT_DIR")), data_dir / "a" / "session-trace" / "output");
+  EXPECT_EQ(fs::path(call.env.at("SUNSHINE_PLUGIN_RESULT_FILE")).parent_path(), data_dir / "a" / "session-trace");
+  EXPECT_EQ(call.log_file, data_dir / "a" / "session-trace" / ".session_trace.log");
+  EXPECT_TRUE(read_text(call.log_file).contains("Adding to session trace TRACE-ID"));
+}
+
+TEST_F(PluginsSessionTraceScriptTest, AddsNothingFromAScriptThatFails) {
+  scripts_write(R"({"title":"x"})", 2);
+  EXPECT_TRUE(run().empty());
+  scripts_write(std::nullopt);
+  EXPECT_TRUE(run().empty());
+  scripts_write("[1,2]");
+  EXPECT_TRUE(run().empty());
+  scripts_write("{");
+  EXPECT_TRUE(run().empty());
+  EXPECT_FALSE(fs::exists(data_dir / "a" / "session-trace" / "output"));
+}
+
+TEST_F(PluginsSessionTraceScriptTest, RunsNothingWithoutASignedInUser) {
+  scripts_write("{}");
+  plugins::set_session_check_for_testing([] {
+    return false;
+  },
+                                         1ms);
+  EXPECT_TRUE(run().empty());
+  EXPECT_TRUE(calls.empty());
+}
+
+TEST_F(PluginsSessionTraceScriptTest, ReadsTheScriptFromTheManifest) {
+  std::string error;
+  const auto manifest = plugins::parse_manifest({{"id", "x"}, {"scripts", {{"session_trace", "trace.ps1"}}}}, builtin_dir / "a", true, error);
+  ASSERT_TRUE(manifest) << error;
+  EXPECT_EQ(manifest->scripts.session_trace, "trace.ps1");
+  EXPECT_FALSE(plugins::parse_manifest({{"id", "x"}, {"scripts", {{"session_trace", 1}}}}, builtin_dir / "a", true, error));
+  EXPECT_FALSE(plugins::parse_manifest({{"id", "x"}, {"scripts", {{"session_trace", "../trace.ps1"}}}}, builtin_dir / "a", true, error));
+}

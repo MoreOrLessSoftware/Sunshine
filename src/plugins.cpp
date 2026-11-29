@@ -1496,10 +1496,11 @@ namespace plugins {
           !read_string(scripts, "connect", manifest.scripts.connect_script, error) ||
           !read_string(scripts, "disconnect", manifest.scripts.disconnect_script, error) ||
           !read_string(scripts, "apply", manifest.scripts.apply, error) ||
-          !read_string(scripts, "status", manifest.scripts.status, error)) {
+          !read_string(scripts, "status", manifest.scripts.status, error) ||
+          !read_string(scripts, "session_trace", manifest.scripts.session_trace, error)) {
         return std::nullopt;
       }
-      for (const auto *script : {&manifest.scripts.install, &manifest.scripts.uninstall, &manifest.scripts.do_script, &manifest.scripts.undo_script, &manifest.scripts.connect_script, &manifest.scripts.disconnect_script, &manifest.scripts.apply, &manifest.scripts.status}) {
+      for (const auto *script : {&manifest.scripts.install, &manifest.scripts.uninstall, &manifest.scripts.do_script, &manifest.scripts.undo_script, &manifest.scripts.connect_script, &manifest.scripts.disconnect_script, &manifest.scripts.apply, &manifest.scripts.status, &manifest.scripts.session_trace}) {
         if (!is_valid_script(*script, dir, error)) {
           return std::nullopt;
         }
@@ -3641,6 +3642,64 @@ namespace plugins {
 
     BOOST_LOG(error) << "Plugin ["sv << id << "] couldn't report its status: "sv << reason;
     return result_e::invalid;
+  }
+
+  void run_session_trace_scripts(const std::filesystem::path &folder, const std::string &trace_id, const std::function<void(const session_trace_result_t &)> &on_result) {
+    auto &reg = registry();
+    std::vector<std::pair<std::string, user_script_t>> scripts;  // ID of each plugin and its script
+    {
+      std::scoped_lock lock {reg.mutex};
+      if (!reg.session_ready()) {
+        BOOST_LOG(info) << "No user is signed in, so no plugin adds to session trace "sv << trace_id;
+        return;
+      }
+      for (const auto &manifest : reg.manifests) {
+        const auto *state = find_state(reg, manifest.id);
+        if (manifest.scripts.session_trace.empty() || !state || !state->installed || !state->active || needs_reinstall(manifest, *state)) {
+          continue;
+        }
+        user_script_t script;
+        script.command = script_command(manifest.dir / manifest.scripts.session_trace);
+        // A folder of its own, which the plugin lets users write to, as the script runs as the signed-in user
+        script.data_dir = plugin_data_dir(reg.paths, manifest.id) / "session-trace";
+        script.env = script_env(manifest, effective_options(reg, manifest), reg.paths);
+        script.runner = reg.runner;
+        script.timeout = SESSION_TRACE_TIMEOUT;
+        scripts.emplace_back(manifest.id, std::move(script));
+      }
+    }
+
+    for (auto &[id, script] : scripts) {
+      session_trace_result_t result;
+      result.id = id;
+      result.output_dir = script.data_dir / "output";
+      std::error_code ec;
+      fs::remove_all(result.output_dir, ec);
+      fs::create_directories(result.output_dir, ec);
+      auto cleanup = util::fail_guard([&result]() {
+        std::error_code ignored;
+        fs::remove_all(result.output_dir, ignored);
+      });
+
+      script.env["SUNSHINE_SESSION_TRACE_ID"] = trace_id;
+      script.env["SUNSHINE_SESSION_TRACE_DIR"] = path_to_utf8(fs::path(folder).make_preferred());
+      script.env["SUNSHINE_SESSION_TRACE_OUTPUT_DIR"] = path_to_utf8(fs::path(result.output_dir).make_preferred());
+
+      std::string content;
+      std::string reason;
+      const user_script_output_t output {"session_trace", "description", "SUNSHINE_PLUGIN_RESULT_FILE", std::format("Adding to session trace {}", trace_id), MAX_SESSION_TRACE_FILE_SIZE};
+      if (!run_user_script(std::move(script), output, content, reason)) {
+        BOOST_LOG(error) << "Plugin ["sv << id << "] couldn't add to session trace "sv << trace_id << ": "sv << reason;
+        continue;
+      }
+      result.description = json::parse(content, nullptr, false);
+      if (!result.description.is_object()) {
+        BOOST_LOG(error) << "Plugin ["sv << id << "] described what it added to session trace "sv << trace_id << " with something other than a JSON object"sv;
+        continue;
+      }
+      BOOST_LOG(info) << "Plugin ["sv << id << "] added to session trace "sv << trace_id;
+      on_result(result);
+    }
   }
 
   nlohmann::json plugin_notices() {

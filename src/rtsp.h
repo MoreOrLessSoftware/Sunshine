@@ -94,6 +94,14 @@ namespace rtsp_stream {
   bool has_session_for_cert(std::string_view cert);
 
   /**
+   * @brief Find the trace of a client's session.
+   *
+   * @param cert PEM certificate of the paired client.
+   * @return The trace of its traced session, or nullptr when it has none. See session_trace.h.
+   */
+  std::shared_ptr<session_trace::recording_t> session_trace_for_cert(std::string_view cert);
+
+  /**
    * @brief Runs the RTSP server loop.
    */
   void start();

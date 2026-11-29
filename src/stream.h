@@ -16,6 +16,10 @@
 #include "crypto.h"
 #include "video.h"
 
+namespace session_trace {
+  class recording_t;
+}
+
 namespace stream {
   constexpr auto VIDEO_STREAM_PORT = 9;  ///< GameStream base-port offset used for the video UDP stream.
   constexpr auto CONTROL_PORT = 10;  ///< GameStream base-port offset used for the control channel.
@@ -122,5 +126,13 @@ namespace stream {
      * @return PEM certificate associated with the session's client.
      */
     const std::string &client_cert(session_t &session);
+
+    /**
+     * @brief Get the session's trace.
+     *
+     * @param session The session.
+     * @return Its trace, or nullptr when it isn't traced. See session_trace.h.
+     */
+    std::shared_ptr<session_trace::recording_t> trace(session_t &session);
   }  // namespace session
 }  // namespace stream

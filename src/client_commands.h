@@ -117,6 +117,8 @@ namespace client_commands {
     std::string app_id;  ///< ID of the application being streamed, as `SUNSHINE_APP_ID`.
     std::string app_name;  ///< Name of the application being streamed, as `SUNSHINE_APP_NAME`.
     std::string client_uuid;  ///< UUID of the client that picked the command, or empty when it's unknown.
+    std::string session_trace_id;  ///< ID of the client's session trace, as `SUNSHINE_SESSION_TRACE_ID`, or empty.
+    std::string session_trace_dir;  ///< Folder of the client's session trace, as `SUNSHINE_SESSION_TRACE_DIR`, or empty.
   };
 
   /**

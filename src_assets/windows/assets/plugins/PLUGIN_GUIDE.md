@@ -133,7 +133,7 @@ the **Plugins** page reads the feed of every plugin imported from a URL, and a p
 | `idle_only`   | No       | `true` when installing or uninstalling the plugin must wait until no stream is running, such as for a plugin that installs a driver a stream may be using. Defaults to `false`. |
 | `restart_after_change` | No | `true` when Sunshine must restart after the plugin is installed or uninstalled for the change to take effect, such as for a driver Sunshine looks for when it starts. The web UI then offers to restart Sunshine. Defaults to `false`. |
 | `default_active` | No    | `true` for a bundled plugin that Sunshine installs and activates the first time it starts with it. A user who uninstalls it keeps it uninstalled, and an install that fails isn't tried again. Custom plugins ignore it. Defaults to `false`. |
-| `scripts`     | No       | Any of `install`, `uninstall`, `do`, `undo`, `connect`, `disconnect`, `apply` and `status`. Each must be a `.ps1` file directly inside the plugin folder. See [Applying options](#applying-options) for `apply` and [Status and notices](#status-and-notices) for `status`. |
+| `scripts`     | No       | Any of `install`, `uninstall`, `do`, `undo`, `connect`, `disconnect`, `apply`, `status` and `session_trace`. Each must be a `.ps1` file directly inside the plugin folder. See [Applying options](#applying-options) for `apply`, [Status and notices](#status-and-notices) for `status` and [Session traces](#session-traces) for `session_trace`. |
 | `options`     | No       | Options shown in the web UI.                                                                                        |
 | `actions`     | No       | Buttons shown on the plugin's card once it is installed. Each has an `id` (like an option ID), a `script` (a `.ps1` file directly inside the plugin folder), and optionally a `label` and `description`. Action scripts always run as administrator. |
 | `panel`       | No       | A page shown on the plugin's card once it is installed: `file` (an `.html` file directly inside the plugin folder), and optionally `port` and `height`: in pixels from 100 to 2000 (default 360), or `"auto"` to grow and shrink with the page's content, which then shouldn't set its own height to fill the frame. |
@@ -210,6 +210,52 @@ ConvertTo-Json -InputObject $status -Depth 4 -Compress | Set-Content -LiteralPat
 
 A status that isn't an object, or that has an invalid notice, is rejected as a whole, and the plugin shows no notices.
 Keep the script quick, since the home page waits for it.
+
+## Session traces
+A traced session (see `latency_log` in the configuration docs) keeps where its frames spent their time on the host and
+the client in a folder of its own. A plugin can add to it with a `session_trace` script, such as the analysis of a
+latency test run during the session. Sunshine runs the script of every installed and active plugin that has one once
+the session's trace is complete: when the client's log arrives, when the session ends if the client didn't ask for the
+trace, or 15 minutes after the end if the client never sent its log. Like a [status script](#status-and-notices), it
+runs as the signed-in user, without elevation, with the [script environment](#script-environment) and its options. It
+gets:
+
+| Variable                             | Value                                                                              |
+|--------------------------------------|------------------------------------------------------------------------------------|
+| `SUNSHINE_SESSION_TRACE_ID`          | The session trace's ID.                                                            |
+| `SUNSHINE_SESSION_TRACE_DIR`         | The session's folder, to read: `session.json`, `host-frames.csv`, `client-pacing.csv` and the rest. |
+| `SUNSHINE_SESSION_TRACE_OUTPUT_DIR`  | An empty folder, `output` in the `session-trace` folder. What the script puts here is attached to the session. |
+| `SUNSHINE_PLUGIN_RESULT_FILE`        | The file to write a JSON object to, describing what the script attached.           |
+
+It runs in the `session-trace` folder of its data folder, where its result file and output folder are, so the install
+script must let users write there:
+
+```powershell
+$folder = Join-Path $env:SUNSHINE_PLUGIN_DATA_DIR 'session-trace'
+New-Item -ItemType Directory -Path $folder -Force | Out-Null
+& icacls.exe $folder /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
+```
+
+It has 15 minutes to exit with 0, the result file can't be larger than 64 KiB, and its output goes to
+`.session_trace.log` in that folder. Sunshine copies the output folder, subfolders included, to
+`attachments\<plugin ID>\` in the session's folder: at most 100 files and 256 MiB, without links, with names of
+letters, digits, `.`, `-` and `_`. The object is kept in `session.json` under `attachments`, with `files` listing what
+was copied, and the Troubleshooting page shows a line for each of its `items`:
+
+| Field        | Description                                                                                            |
+|--------------|--------------------------------------------------------------------------------------------------------|
+| `title`      | What the plugin added, such as *Latency test*. Defaults to the plugin ID.                              |
+| `items`      | An array, each with a `name`, `values` (an array of `label` and `value` strings to show, each with an optional `detail` shown smaller under it), and `link`: an attached file to open, as a path in the output folder with `/` between folders. |
+| `link_label` | Text of an item's link. Defaults to *Open*.                                                            |
+
+```powershell
+$out = $env:SUNSHINE_SESSION_TRACE_OUTPUT_DIR
+Copy-Item report.html (Join-Path $out 'report.html')
+$result = @{ title = 'My analysis'; items = @(@{ name = 'Run 1'; values = @(@{ label = 'latency'; value = '12.3 ms'; detail = 'p90 14.0 ms' }); link = 'report.html' }) }
+ConvertTo-Json -InputObject $result -Depth 5 -Compress | Set-Content -LiteralPath $env:SUNSHINE_PLUGIN_RESULT_FILE -Encoding UTF8
+```
+
+An attached page opens sandboxed: its scripts run, but can't use the web UI's API.
 
 ## Applying options
 An option that needs more than a new value at the next stream, such as a driver setting, can set `"apply": true`.
@@ -325,9 +371,11 @@ most recently launched or resumed it:
 | `SUNSHINE_CLIENT_ENABLE_SOPS`          | `true` when the client asked for optimized game settings.                   |
 | `SUNSHINE_CLIENT_AUDIO_CONFIGURATION`  | `2.0`, `5.1` or `7.1`.                                                      |
 | `SUNSHINE_CLIENT_AUDIO_SURROUND_PARAMS` | The surround channel parameters.                                           |
+| `SUNSHINE_SESSION_TRACE_ID`, `SUNSHINE_SESSION_TRACE_DIR` | When the session is traced, its trace's ID and folder (see [Session traces](#session-traces)), which programs the script starts inherit. |
 
 A client command's script receives `SUNSHINE_CLIENT_COMMAND_ID`, `SUNSHINE_CLIENT_COMMAND_LABEL`,
-`SUNSHINE_CLIENT_NAME`, `SUNSHINE_APP_ID` and `SUNSHINE_APP_NAME`.
+`SUNSHINE_CLIENT_NAME`, `SUNSHINE_APP_ID` and `SUNSHINE_APP_NAME`, and `SUNSHINE_SESSION_TRACE_ID` and
+`SUNSHINE_SESSION_TRACE_DIR` when the client's session is traced.
 
 ### Helper functions
 Dot-source `$env:SUNSHINE_PLUGIN_HELPERS` to use these:

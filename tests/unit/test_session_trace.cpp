@@ -7,9 +7,12 @@
 
 // standard includes
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
+#include <format>
 #include <fstream>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -527,4 +530,190 @@ TEST(SessionTraceLaunchTest, TracesOnlyWhenAskedOrAlways) {
 
   config::sunshine.latency_log = latency_log;
   session_trace::reset_store();
+}
+
+namespace {
+  /**
+   * @brief Collects the sessions whose traces are complete, as the callback reports them.
+   */
+  class completions_t {
+  public:
+    completions_t() {
+      session_trace::set_complete_callback([this](const fs::path &folder, const std::string &id) {
+        std::lock_guard lock {mutex};
+        calls.emplace_back(folder, id);
+        cv.notify_all();
+      });
+    }
+
+    ~completions_t() {
+      session_trace::set_complete_callback({});
+      session_trace::set_completion_delay_for_testing(session_trace::upload_window);
+    }
+
+    /**
+     * @brief Wait for a number of completions.
+     *
+     * @param count How many.
+     * @param timeout How long to wait.
+     * @return The completions so far.
+     */
+    std::vector<std::pair<fs::path, std::string>> wait(std::size_t count, std::chrono::milliseconds timeout = 5s) {
+      std::unique_lock lock {mutex};
+      cv.wait_for(lock, timeout, [&] {
+        return calls.size() >= count;
+      });
+      return calls;
+    }
+
+  private:
+    std::mutex mutex;  ///< Guards `calls`.
+    std::condition_variable cv;  ///< Signalled with each completion.
+    std::vector<std::pair<fs::path, std::string>> calls;  ///< Each completion's folder and ID.
+  };
+}  // namespace
+
+TEST_F(SessionTraceTest, IsCompleteWhenTheSessionEndsIfTheClientSendsNothing) {
+  completions_t completions;
+  session_trace::start_info_t info;
+  info.client_cert = "cert-a";
+  const auto recording = session_trace::begin(root, info, 2);
+  ASSERT_TRUE(recording);
+  recording->finish();
+
+  const auto calls = completions.wait(1);
+  ASSERT_EQ(calls.size(), 1);
+  EXPECT_EQ(calls[0].first, recording->folder());
+  EXPECT_EQ(calls[0].second, recording->id());
+}
+
+TEST_F(SessionTraceTest, IsCompleteOnceTheClientsLogArrives) {
+  completions_t completions;
+  session_trace::set_completion_delay_for_testing(1h);
+  const auto recording = start();
+  ASSERT_TRUE(recording);
+  recording->finish();
+  EXPECT_EQ(session_trace::store_upload(recording->id(), "cert-a", part_e::client_pacing, 0, "a\n", ""), upload_result_e::stored);
+  EXPECT_TRUE(completions.wait(1, 100ms).empty());
+
+  EXPECT_EQ(session_trace::store_upload(recording->id(), "cert-a", part_e::client_log, 0, "log", ""), upload_result_e::stored);
+  EXPECT_EQ(completions.wait(1).size(), 1);
+  // Only once
+  EXPECT_EQ(session_trace::store_upload(recording->id(), "cert-a", part_e::client_log, 0, "log", ""), upload_result_e::stored);
+  EXPECT_EQ(completions.wait(2, 100ms).size(), 1);
+}
+
+TEST_F(SessionTraceTest, IsCompleteAfterTheUploadWindowWithoutTheClientsLog) {
+  completions_t completions;
+  session_trace::set_completion_delay_for_testing(10ms);
+  const auto recording = start();
+  ASSERT_TRUE(recording);
+  recording->finish();
+  const auto calls = completions.wait(1);
+  ASSERT_EQ(calls.size(), 1);
+  EXPECT_EQ(calls[0].second, recording->id());
+}
+
+TEST_F(SessionTraceTest, AttachesWhatAPluginWrote) {
+  const auto recording = start();
+  ASSERT_TRUE(recording);
+  const auto source = root / "plugin-output";
+  fs::create_directories(source / "Run_1");
+  std::ofstream {source / "Run_1" / "Run_1.report.html", std::ios::binary} << "<p>report</p>";
+  std::ofstream {source / "summary.json", std::ios::binary} << "{}";
+  std::ofstream {source / "bad name.txt", std::ios::binary} << "skipped";
+  std::ofstream {source / ".hidden", std::ios::binary} << "skipped";
+
+  const auto files = session_trace::attach(recording->folder(), "latency-test", source, {{"title", "Latency test"}, {"items", nlohmann::json::array()}});
+  EXPECT_EQ(files, (std::vector<std::string> {"Run_1/Run_1.report.html", "summary.json"}));
+  EXPECT_EQ(read(recording->folder() / "attachments" / "latency-test" / "Run_1" / "Run_1.report.html"), "<p>report</p>");
+
+  const auto attached = manifest(recording->folder())["attachments"]["latency-test"];
+  EXPECT_EQ(attached["title"], "Latency test");
+  EXPECT_EQ(attached["files"].size(), 2);
+
+  // Again, replacing what it attached before, after the session has left the store
+  session_trace::reset_store();
+  fs::remove_all(source / "Run_1");
+  EXPECT_EQ(session_trace::attach(recording->folder(), "latency-test", source, "not an object"), std::vector<std::string> {"summary.json"});
+  EXPECT_FALSE(fs::exists(recording->folder() / "attachments" / "latency-test" / "Run_1"));
+  const auto description = manifest(recording->folder());
+  EXPECT_EQ(description["attachments"]["latency-test"]["files"], nlohmann::json::array({"summary.json"}));
+  EXPECT_FALSE(description["attachments"]["latency-test"].contains("title"));
+  EXPECT_EQ(description["id"], recording->id());
+
+  // Nothing written
+  EXPECT_TRUE(session_trace::attach(recording->folder(), "other", root / "missing", nlohmann::json::object()).empty());
+  EXPECT_TRUE(manifest(recording->folder())["attachments"].contains("other"));
+}
+
+TEST_F(SessionTraceTest, AttachesNoMoreThanTheLimit) {
+  const auto recording = start();
+  ASSERT_TRUE(recording);
+  const auto source = root / "plugin-output";
+  fs::create_directories(source);
+  for (std::size_t i = 0; i <= session_trace::max_attachment_files; ++i) {
+    std::ofstream {source / std::format("f{:03}.txt", i), std::ios::binary} << "x";
+  }
+  EXPECT_EQ(session_trace::attach(recording->folder(), "many", source, {}).size(), session_trace::max_attachment_files);
+}
+
+TEST_F(SessionTraceTest, FindsFilesOnlyInsideTheSession) {
+  const auto folder = root / "20260101-000000-a-11111111";
+  fs::create_directories(folder / "attachments" / "p");
+  std::ofstream {folder / "attachments" / "p" / "report.html"} << "x";
+  std::ofstream {folder / "session.json"} << "{}";
+
+  EXPECT_EQ(session_trace::find_file(root, "20260101-000000-a-11111111", "attachments/p/report.html"), folder / "attachments" / "p" / "report.html");
+  EXPECT_EQ(session_trace::find_file(root, "20260101-000000-a-11111111", "session.json"), folder / "session.json");
+  EXPECT_EQ(session_trace::find_file(root, "20260101-000000-a-11111111", "attachments/p"), std::nullopt);
+  EXPECT_EQ(session_trace::find_file(root, "20260101-000000-a-11111111", "../x"), std::nullopt);
+  EXPECT_EQ(session_trace::find_file(root, "20260101-000000-a-11111111", "attachments/../session.json"), std::nullopt);
+  EXPECT_EQ(session_trace::find_file(root, "20260101-000000-a-11111111", "attachments//p/report.html"), std::nullopt);
+  EXPECT_EQ(session_trace::find_file(root, "20260101-000000-a-11111111", "/session.json"), std::nullopt);
+  EXPECT_EQ(session_trace::find_file(root, "20260101-000000-a-11111111", "attachments/p/"), std::nullopt);
+  EXPECT_EQ(session_trace::find_file(root, "20260101-000000-a-11111111", ""), std::nullopt);
+  EXPECT_EQ(session_trace::find_file(root, "20260101-000000-a-11111111", "a\\b"), std::nullopt);
+  EXPECT_EQ(session_trace::find_file(root, "..", "session.json"), std::nullopt);
+  EXPECT_EQ(session_trace::find_file(root, "20260101-000000-a-11111111", "missing.txt"), std::nullopt);
+}
+
+TEST_F(SessionTraceTest, ZipsAndSizesAttachmentsToo) {
+  const auto folder = root / "20260101-000000-a-11111111";
+  fs::create_directories(folder / "attachments" / "p");
+  std::ofstream {folder / "session.json", std::ios::binary} << "{}";
+  std::ofstream {folder / "attachments" / "p" / "report.html", std::ios::binary} << "report";
+
+  const auto zip = session_trace::zip_folder(folder);
+  ASSERT_TRUE(zip);
+  EXPECT_EQ(unzip(*zip, "attachments/p/report.html"), "report");
+  EXPECT_EQ(unzip(*zip, "session.json"), "{}");
+
+  const auto sessions = session_trace::list(root);
+  ASSERT_EQ(sessions.size(), 1);
+  EXPECT_EQ(sessions[0].bytes, 8);
+  EXPECT_EQ(sessions[0].files, std::vector<std::string> {"session.json"});
+}
+
+TEST_F(SessionTraceTest, CompletesAgainWhenAsked) {
+  const auto folder = root / "20260101-000000-a-11111111";
+  fs::create_directories(folder);
+  std::ofstream {folder / "session.json"} << R"({"id":"ABCD"})";
+  fs::create_directories(root / "20260102-000000-b-22222222");
+
+  // Nothing to call yet
+  EXPECT_FALSE(session_trace::complete_again(root, "20260101-000000-a-11111111"));
+
+  completions_t completions;
+  EXPECT_TRUE(session_trace::complete_again(root, "20260101-000000-a-11111111"));
+  EXPECT_TRUE(session_trace::complete_again(root, "20260101-000000-a-11111111"));
+  const auto calls = completions.wait(2);
+  ASSERT_EQ(calls.size(), 2);
+  EXPECT_EQ(calls[0].first, folder);
+  EXPECT_EQ(calls[0].second, "ABCD");
+
+  // A session without an ID, or none at all
+  EXPECT_FALSE(session_trace::complete_again(root, "20260102-000000-b-22222222"));
+  EXPECT_FALSE(session_trace::complete_again(root, ".."));
+  EXPECT_FALSE(session_trace::complete_again(root, "20990101-000000-x-00000000"));
 }

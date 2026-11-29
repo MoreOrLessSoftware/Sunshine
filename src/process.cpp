@@ -37,6 +37,7 @@
 #include "platform/common.h"
 #include "plugins.h"
 #include "process.h"
+#include "session_trace.h"
 #include "system_tray.h"
 #include "utility.h"
 
@@ -484,6 +485,15 @@ namespace proc {
         break;
     }
     _env["SUNSHINE_CLIENT_AUDIO_SURROUND_PARAMS"] = launch_session.surround_params;
+
+    // The session's trace, for scripts and programs that add to it, such as a latency test
+    if (launch_session.trace) {
+      _env["SUNSHINE_SESSION_TRACE_ID"] = launch_session.trace->id();
+      _env["SUNSHINE_SESSION_TRACE_DIR"] = launch_session.trace->folder().string();
+    } else {
+      _env.erase("SUNSHINE_SESSION_TRACE_ID");
+      _env.erase("SUNSHINE_SESSION_TRACE_DIR");
+    }
   }
 
   bool proc_t::run_prep(const cmd_t &prep_cmd, const std::string &cmd, std::string_view label) {

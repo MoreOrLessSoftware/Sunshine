@@ -9,6 +9,7 @@
 // standard includes
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <charconv>
 #include <chrono>
 #include <filesystem>
@@ -17,6 +18,7 @@
 #include <memory>
 #include <new>
 #include <optional>
+#include <sstream>
 #include <string_view>
 #include <thread>
 #include <utility>
@@ -1791,6 +1793,101 @@ namespace confighttp {
   }
 
   /**
+   * @brief Get the content type a session trace's file is served with.
+   *
+   * @param path The file.
+   * @return A type for the file's extension, plain text for logs, CSVs and anything unknown.
+   */
+  std::string trace_file_type(const std::filesystem::path &path) {
+    auto extension = path.extension().string();
+    std::ranges::transform(extension, extension.begin(), [](unsigned char c) {
+      return static_cast<char>(std::tolower(c));
+    });
+    if (extension == ".html" || extension == ".htm") {
+      return "text/html; charset=utf-8";
+    }
+    if (extension == ".json") {
+      return "application/json";
+    }
+    if (extension == ".png") {
+      return "image/png";
+    }
+    if (extension == ".jpg" || extension == ".jpeg") {
+      return "image/jpeg";
+    }
+    if (extension == ".svg") {
+      return "image/svg+xml";
+    }
+    return "text/plain; charset=utf-8";
+  }
+
+  /**
+   * @brief Get a file from a stored session trace, such as the report of a latency test a plugin attached.
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   *
+   * Pages are served sandboxed: their scripts run, but as another origin, so they can't use the web UI's API.
+   *
+   * @api_examples{/api/traces/20261129-153012-nr200-1a2b3c4d/files/attachments/latency-test/run/run.report.html| GET| null}
+   */
+  void getTraceFile(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    print_req(request);
+
+    const std::string name = request->path_match[1];
+    const std::string relative = request->path_match[2];
+    const auto path = session_trace::find_file(session_trace::default_root(), name, relative);
+    if (!path) {
+      not_found(response, request, "File not found");
+      return;
+    }
+
+    std::ifstream in(*path, std::ios::binary);
+    if (!in) {
+      not_found(response, request, "File not found");
+      return;
+    }
+    std::ostringstream content;
+    content << in.rdbuf();
+
+    SimpleWeb::CaseInsensitiveMultimap headers;
+    headers.emplace("Content-Type", trace_file_type(*path));
+    headers.emplace("X-Content-Type-Options", "nosniff");
+    headers.emplace("Content-Security-Policy", "sandbox allow-scripts allow-popups; default-src 'none'; img-src 'self' data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'self'");
+    response->write(SimpleWeb::StatusCode::success_ok, content.str(), headers);
+  }
+
+  /**
+   * @brief Run the plugins that add to session traces again for a stored session, such as after one failed.
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   *
+   * @api_examples{/api/traces/20261129-153012-nr200-1a2b3c4d/plugins| POST| null}
+   */
+  void rerunTracePlugins(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    std::string client_id = get_client_id(request);
+    if (!validate_csrf_token(response, request, client_id)) {
+      return;
+    }
+
+    print_req(request);
+
+    const std::string name = request->path_match[1];
+    if (!session_trace::complete_again(session_trace::default_root(), name)) {
+      not_found(response, request, "Session trace not found");
+      return;
+    }
+    send_response(response, {{"status", true}});
+  }
+
+  /**
    * @brief Delete a stored session trace.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
@@ -3318,7 +3415,9 @@ namespace confighttp {
     server.resource["^/api/logs$"]["GET"] = getLogs;
     server.resource["^/api/traces$"]["GET"] = getTraces;
     server.resource["^/api/traces/([A-Za-z0-9_-]+)/zip$"]["GET"] = getTraceZip;
+    server.resource["^/api/traces/([A-Za-z0-9_-]+)/files/([A-Za-z0-9._/-]+)$"]["GET"] = getTraceFile;
     server.resource["^/api/traces/([A-Za-z0-9_-]+)$"]["DELETE"] = deleteTrace;
+    server.resource["^/api/traces/([A-Za-z0-9_-]+)/plugins$"]["POST"] = rerunTracePlugins;
     server.resource["^/api/reset-display-device-persistence$"]["POST"] = resetDisplayDevicePersistence;
     server.resource["^/api/reset-portal-token$"]["POST"] = resetPortalToken;
     server.resource["^/api/restart$"]["POST"] = restart;
