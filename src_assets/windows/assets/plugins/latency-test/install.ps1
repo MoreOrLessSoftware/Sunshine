@@ -6,9 +6,9 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 . (Join-Path $PSScriptRoot 'common.ps1')
 
-$version = '0.2'
+$version = '0.3'
 $zipName = "LatencyAnalyzer-$version-windows.zip"
-$zipSha256 = '881493E7A67115C14160F3EC9ECCFDA1C42EED83F7AF22A5CDB89F1A52A612C2'
+$zipSha256 = '8C2A800FEE626EA189DAA14B879B772E39522896993CE42DEA4D9CB2035075C9'
 $exes = @('latency-test.exe', 'latency-analyzer.exe')
 $port = 48100
 
