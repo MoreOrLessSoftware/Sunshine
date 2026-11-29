@@ -112,49 +112,81 @@
         </div>
         <p>{{ $t('troubleshooting.traces_desc') }}</p>
         <p v-if="traces.length === 0" class="text-muted mb-0">{{ $t('troubleshooting.traces_none') }}</p>
-        <div class="table-responsive" v-else>
-          <table class="table table-sm align-middle mb-0">
-            <thead>
-              <tr>
-                <th>{{ $t('troubleshooting.traces_started') }}</th>
-                <th>{{ $t('troubleshooting.traces_client') }}</th>
-                <th>{{ $t('troubleshooting.traces_stream') }}</th>
-                <th>{{ $t('troubleshooting.traces_parts') }}</th>
-                <th class="text-end">{{ $t('troubleshooting.traces_size') }}</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="trace in traces" :key="trace.name">
-                <td>
-                  <div>{{ trace.manifest.started || trace.name }}</div>
+        <div class="list-group" v-else>
+          <div class="list-group-item px-2 py-2" v-for="trace in traces" :key="trace.name">
+            <div class="d-flex align-items-center gap-3">
+              <div class="flex-grow-1">
+                <!-- When, who and what -->
+                <div class="d-flex flex-wrap align-items-baseline column-gap-2">
+                  <span class="fw-semibold">{{ traceStarted(trace) }}</span>
                   <small class="text-muted" v-if="traceDuration(trace)">{{ traceDuration(trace) }}</small>
                   <small class="text-warning" v-else>{{ $t('troubleshooting.traces_in_progress') }}</small>
-                </td>
-                <td>
-                  <div>{{ trace.manifest.client?.name || '-' }}</div>
-                  <small class="text-muted">{{ trace.manifest.app?.name }}</small>
-                </td>
-                <td><small>{{ traceStream(trace) }}</small></td>
-                <td>
-                  <small v-for="part in traceParts(trace)" :key="part.name" class="d-block" :class="part.present ? 'text-success' : 'text-muted'">
-                    <check :size="14" class="icon" v-if="part.present"></check>
-                    <x-circle :size="14" class="icon" v-else></x-circle>
-                    {{ part.name }}
-                  </small>
-                </td>
-                <td class="text-end"><small>{{ formatBytes(trace.bytes) }}</small></td>
-                <td class="text-end text-nowrap">
-                  <a class="btn btn-sm btn-outline-primary me-1" :href="'./api/traces/' + trace.name + '/zip'" :title="$t('troubleshooting.traces_download')">
-                    <download :size="16" class="icon"></download>
-                  </a>
-                  <button class="btn btn-sm btn-outline-danger" @click="deleteTrace(trace)" :title="$t('troubleshooting.traces_delete')">
-                    <trash-2 :size="16" class="icon"></trash-2>
-                  </button>
-                </td>
-              </tr>
-            </tbody>
-          </table>
+                  <span class="text-muted">·</span>
+                  <span>{{ trace.manifest.client?.name || '-' }}</span>
+                  <small class="text-muted" v-if="trace.manifest.app?.name">{{ trace.manifest.app.name }}</small>
+                </div>
+                <!-- What was recorded -->
+                <div class="d-flex flex-wrap align-items-center column-gap-3 row-gap-1 small mt-1">
+                  <span class="text-muted" v-if="trace.manifest.stream">{{ traceStream(trace) }}</span>
+                  <span class="text-muted fst-italic" v-else>{{ $t('troubleshooting.traces_no_stream') }}</span>
+                  <span class="d-inline-flex align-items-center column-gap-2">
+                    <span v-for="part in traceParts(trace)" :key="part.name" class="d-inline-flex align-items-center gap-1" :class="part.present ? 'text-success' : 'text-muted'">
+                      <check :size="14" v-if="part.present"></check>
+                      <x-circle :size="14" v-else></x-circle>
+                      {{ part.name }}
+                    </span>
+                  </span>
+                  <span v-if="traceLatency(trace)">
+                    {{ $t('troubleshooting.traces_latency') }}: {{ traceLatency(trace) }}
+                    <a href="#" class="ms-1" @click.prevent="toggleTrace(trace)">
+                      {{ expandedTrace === trace.name ? $t('troubleshooting.traces_hide_stages') : $t('troubleshooting.traces_show_stages') }}
+                    </a>
+                  </span>
+                </div>
+              </div>
+              <!-- Size and actions, for both lines -->
+              <small class="text-muted text-nowrap">{{ formatBytes(trace.bytes) }}</small>
+              <div class="d-flex gap-2 text-nowrap">
+                <a class="btn btn-sm btn-outline-primary" :href="'./api/traces/' + trace.name + '/zip'" :title="$t('troubleshooting.traces_download')">
+                  <download :size="16" class="icon"></download>
+                </a>
+                <button class="btn btn-sm btn-outline-danger" @click="deleteTrace(trace)" :title="$t('troubleshooting.traces_delete')">
+                  <trash-2 :size="16" class="icon"></trash-2>
+                </button>
+              </div>
+            </div>
+            <!-- Where frames spent their time -->
+            <div class="mt-2" v-if="expandedTrace === trace.name">
+              <p class="small mb-2">
+                {{ $t('troubleshooting.traces_matched', { matched: trace.summary.matched_frames, client: trace.summary.client_frames }) }}
+                <span v-if="trace.summary.host_clock_rate">
+                  {{ $t('troubleshooting.traces_clock_rate', { ppm: trace.summary.host_clock_rate.ppm.toFixed(1), seconds: Math.round(trace.summary.host_clock_rate.seconds) }) }}
+                </span>
+              </p>
+              <div class="table-responsive">
+                <table class="table table-sm small mb-0">
+                  <thead>
+                    <tr>
+                      <th>{{ $t('troubleshooting.traces_stage') }}</th>
+                      <th class="text-end">p50</th>
+                      <th class="text-end">p95</th>
+                      <th class="text-end">p99</th>
+                      <th class="text-end">max</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="stage in traceStages(trace)" :key="stage.name">
+                      <td>{{ $t('troubleshooting.traces_stage_' + stage.name) }}</td>
+                      <td class="text-end">{{ formatMs(stage.p50_us) }}</td>
+                      <td class="text-end">{{ formatMs(stage.p95_us) }}</td>
+                      <td class="text-end">{{ formatMs(stage.p99_us) }}</td>
+                      <td class="text-end">{{ formatMs(stage.max_us) }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -255,6 +287,7 @@
           logsCopied: false,
           logs: 'Loading...',
           traces: [],
+          expandedTrace: null,
           logFilter: null,
           logInterval: null,
           portalResetPressed: false,
@@ -419,6 +452,10 @@
             },
           }).then(() => this.refreshTraces());
         },
+        traceStarted(trace) {
+          // To the second: the milliseconds are in session.json
+          return (trace.manifest.started || trace.name).replace(/\.\d+$/, '');
+        },
         traceDuration(trace) {
           const start = trace.manifest.started_unix_ms;
           const end = trace.manifest.ended_unix_ms;
@@ -444,6 +481,28 @@
             parts.push({ name: 'client-log', present: !!received['client-log'] });
           }
           return parts;
+        },
+        traceLatency(trace) {
+          const stage = trace.summary?.stages?.capture_to_present;
+          if (!stage || !stage.count) {
+            return null;
+          }
+          return `p50 ${this.formatMs(stage.p50_us)} · p95 ${this.formatMs(stage.p95_us)}`;
+        },
+        traceStages(trace) {
+          const stages = trace.summary?.stages || {};
+          // In the order a frame passes them, host to client
+          const order = ['host_encoded', 'host_header', 'host_sent', 'network_first_packet', 'network_last_packet',
+            'receive', 'decode', 'decode_wait', 'pacer_hold', 'capture_to_present'];
+          return order
+            .filter((name) => stages[name]?.count > 0)
+            .map((name) => ({ name, ...stages[name] }));
+        },
+        toggleTrace(trace) {
+          this.expandedTrace = this.expandedTrace === trace.name ? null : trace.name;
+        },
+        formatMs(us) {
+          return `${(us / 1000).toFixed(1)} ms`;
         },
         formatBytes(bytes) {
           if (bytes >= 1024 * 1024) {

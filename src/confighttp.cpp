@@ -1747,6 +1747,7 @@ namespace confighttp {
       traces.push_back({
         {"name", trace.name},
         {"manifest", trace.manifest},
+        {"summary", trace.summary},
         {"files", trace.files},
         {"bytes", trace.bytes},
       });

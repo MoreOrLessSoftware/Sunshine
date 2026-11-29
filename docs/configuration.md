@@ -268,7 +268,9 @@ supported on the current platform.
             A client that asks for its session to be traced (`sessionTrace=1` on `/launch` or `/resume`, offered by
             hosts that send `MlSessionTrace` in `/serverinfo`) is given the trace's ID as `sessionTraceId`, and
             sends its pacing trace and log to `/sessiontrace` once the stream ends, which are stored in the same
-            folder. The newest 30 sessions are kept, up to 2 GB, and are listed on the Troubleshooting page.
+            folder. Sunshine then joins the two traces by RTP timestamp into `summary.json`, with where frames spent
+            their time from the host's present to the client's, the host's points placed on the client's clock
+            through clock sync, and the frames that took longest. The newest 30 sessions are kept, up to 2 GB, and are listed on the Troubleshooting page.
             @note{For a frame sent in parts, the header is written with its first part, so it can come before the
             frame is encoded.}
         </td>

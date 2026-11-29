@@ -258,7 +258,7 @@ namespace session_trace {
    * @param body The part as sent.
    * @param content_encoding The request's `Content-Encoding`: empty or `identity` as is, `deflate` or `gzip` compressed.
    * @param now The current time, to check the upload window.
-   * @return What became of it.
+   * @return What became of it. A stored pacing trace also has the session summarized. See write_summary().
    */
   upload_result_e store_upload(std::string_view id, std::string_view client_cert, part_e part, unsigned segment, std::string_view body, std::string_view content_encoding, std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
 
@@ -283,12 +283,15 @@ namespace session_trace {
   struct summary_t {
     std::string name;  ///< Folder name.
     nlohmann::json manifest;  ///< The session's description, or empty if it has none.
+    nlohmann::json summary;  ///< Where frames spent their time, or empty until the client's pacing trace came. See session_summary.h.
     std::vector<std::string> files;  ///< Files in the folder.
     std::uintmax_t bytes = 0;  ///< Size of the folder.
   };
 
   /**
    * @brief List the stored sessions, newest first.
+   *
+   * @details A session with the client's pacing trace but no summary is summarized first.
    *
    * @param root Folder the sessions are kept in.
    * @return The sessions.

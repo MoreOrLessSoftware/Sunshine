@@ -17,6 +17,7 @@
 // local includes
 #include "config.h"
 #include "logging.h"
+#include "session_summary.h"
 #include "session_trace.h"
 #include "utility.h"
 #include "uuid.h"
@@ -403,7 +404,7 @@ namespace session_trace {
   }
 
   upload_result_e store_upload(std::string_view id, std::string_view client_cert, part_e part, unsigned segment, std::string_view body, std::string_view content_encoding, std::chrono::steady_clock::time_point now) {
-    std::lock_guard lock {store_mutex};
+    std::unique_lock lock {store_mutex};
     expire_unlocked(now);
 
     const auto it = store.find(id);
@@ -456,6 +457,13 @@ namespace session_trace {
       {"received", readable_time(std::chrono::system_clock::now())},
     };
     write_manifest(entry);
+
+    // With the client's pacing trace, where frames spent their time can be worked out
+    if (part == part_e::client_pacing) {
+      const auto folder = entry.folder;
+      lock.unlock();
+      write_summary(folder);
+    }
     return upload_result_e::stored;
   }
 
@@ -482,13 +490,21 @@ namespace session_trace {
       }
       std::ranges::sort(summary.files);
 
-      std::ifstream manifest {folder / manifest_file, std::ios::binary};
-      if (manifest) {
-        summary.manifest = nlohmann::json::parse(manifest, nullptr, false);
-        if (summary.manifest.is_discarded()) {
-          summary.manifest = nlohmann::json::object();
+      const auto read_json = [&folder](std::string_view name) {
+        std::ifstream file {folder / name, std::ios::binary};
+        if (!file) {
+          return nlohmann::json::object();
         }
+        auto json = nlohmann::json::parse(file, nullptr, false);
+        return json.is_discarded() ? nlohmann::json::object() : json;
+      };
+      summary.manifest = read_json(manifest_file);
+
+      // Sessions traced before summaries were written get theirs now
+      if (std::error_code exists_ec; !fs::exists(folder / summary_file, exists_ec) && fs::exists(folder / part_file_name(part_e::client_pacing), exists_ec)) {
+        write_summary(folder);
       }
+      summary.summary = read_json(summary_file);
       sessions.push_back(std::move(summary));
     }
     return sessions;
