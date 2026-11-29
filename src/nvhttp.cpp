@@ -35,6 +35,7 @@
 #include "platform/common.h"
 #include "process.h"
 #include "rtsp.h"
+#include "session_trace.h"
 #include "system_tray.h"
 #include "utility.h"
 #include "uuid.h"
@@ -567,6 +568,43 @@ namespace nvhttp {
     auto prepend_iv_p = (uint8_t *) &prepend_iv;
     std::copy(prepend_iv_p, prepend_iv_p + sizeof(prepend_iv), std::begin(launch_session->iv));
     return launch_session;
+  }
+
+  bool session_trace_requested(const args_t &args) {
+    return util::from_view(get_arg(args, "sessionTrace", "0")) != 0;
+  }
+
+  void start_session_trace(const args_t &args, rtsp_stream::launch_session_t &launch_session, int appid, bool resume) {
+    const bool requested = session_trace_requested(args);
+    if (!requested && !config::sunshine.latency_log) {
+      return;
+    }
+
+    session_trace::start_info_t info;
+    info.client_name = launch_session.client_name;
+    info.client_uuid = launch_session.client_uuid;
+    info.client_cert = launch_session.client_cert;
+    info.appid = appid;
+    for (const auto &app : proc::proc.get_apps()) {
+      if (app.id == std::to_string(appid)) {
+        info.app_name = app.name;
+        break;
+      }
+    }
+    info.width = launch_session.width;
+    info.height = launch_session.height;
+    info.fps = launch_session.fps;
+    info.resume = resume;
+    info.client_requested = requested;
+    info.host_version = VERSION;
+
+    launch_session.trace = session_trace::begin(session_trace::default_root(), info, config::sunshine.min_log_level);
+  }
+
+  void put_session_trace_id(boost::property_tree::ptree &tree, const args_t &args, const rtsp_stream::launch_session_t &launch_session) {
+    if (launch_session.trace && session_trace_requested(args)) {
+      tree.put("root.sessionTraceId", launch_session.trace->id());
+    }
   }
 
   /**
@@ -1320,6 +1358,8 @@ namespace nvhttp {
     // Some PyroWave clients (Nightjar) only trust the PyroWave codec bits from a host that sends a
     // PyroWave field. 0 means the host's link speed is unknown.
     tree.put("root.PyroWaveHostLinkMbps", 0);
+    // Clients may ask for the session to be traced at launch, and send their own trace once it ends
+    tree.put("root.MlSessionTrace", 1);
 
     if (!config::nvhttp.external_ip.empty()) {
       tree.put("root.ExternalIP", config::nvhttp.external_ip);
@@ -1441,6 +1481,7 @@ namespace nvhttp {
 
     host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
     auto launch_session = make_launch_session(host_audio, args);
+    start_session_trace(args, *launch_session, (int) appid, false);
 
     // A plugin that sets up the display does so in its do script, so the encoders are probed once that has run
     bool probe_after_prep = false;
@@ -1506,6 +1547,7 @@ namespace nvhttp {
       )
     );
     tree.put("root.gamesession", 1);
+    put_session_trace_id(tree, args, *launch_session);
 
     rtsp_stream::launch_session_raise(launch_session);
     record_client_connection(launch_session->client_uuid);
@@ -1566,6 +1608,7 @@ namespace nvhttp {
       host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
     }
     const auto launch_session = make_launch_session(host_audio, args);
+    start_session_trace(args, *launch_session, current_appid, true);
 
     // A plugin that sets up the display may do so in its connect script, so the encoders are probed once that has run
     bool probe_after_connect = false;
@@ -1622,6 +1665,7 @@ namespace nvhttp {
       )
     );
     tree.put("root.resume", 1);
+    put_session_trace_id(tree, args, *launch_session);
 
     rtsp_stream::launch_session_raise(launch_session);
     record_client_connection(launch_session->client_uuid);
@@ -1663,6 +1707,69 @@ namespace nvhttp {
     headers.emplace("Content-Type", "application/json");
     response->write(status, body.dump(), headers);
     response->close_connection_after_response = true;
+  }
+
+  /**
+   * @brief Store a part of a session's trace that the client sends once the stream ends.
+   *
+   * The query names the trace with `id` and the part with `part` (`client-pacing` or `client-log`), and for a pacing
+   * trace the client recorded in several, which `segment` it is (0 when not given). The body is the
+   * part, compressed when the request has a `Content-Encoding` of `deflate` or `gzip`. Only the client that launched
+   * the session may send its parts, until a while after it ends.
+   *
+   * @param response HTTP response object to populate.
+   * @param request HTTP request data from the client.
+   */
+  void sessiontrace(resp_https_t response, req_https_t request) {
+    print_req<SunshineHTTPS>(request);
+
+    auto args = request->parse_query_string();
+    const auto id = args.find("id");
+    const auto part_arg = args.find("part");
+    const auto part = part_arg == args.end() ? std::nullopt : session_trace::parse_part(part_arg->second);
+    const auto segment = static_cast<unsigned>(std::max<std::int64_t>(0, util::from_view(get_arg(args, "segment", "0"))));
+    if (id == args.end() || id->second.empty() || !part || !session_trace::is_valid_segment(*part, segment)) {
+      write_json(response, SimpleWeb::StatusCode::client_error_bad_request, {{"status", "error"}, {"message", "Missing the trace's id or a known part"}});
+      return;
+    }
+
+    std::string cert;
+    {
+      std::lock_guard lock {client_auth_mutex()};
+      cert = last_verified_client_cert;
+    }
+
+    std::string encoding;
+    if (const auto header = request->header.find("Content-Encoding"); header != request->header.end()) {
+      encoding = header->second;
+    }
+
+    const auto body = request->content.string();
+    const auto result = session_trace::store_upload(id->second, cert, *part, segment, body, encoding);
+    switch (result) {
+      case session_trace::upload_result_e::stored:
+        BOOST_LOG(info) << "Stored the client's "sv << session_trace::part_name(*part) << " for session trace "sv << id->second;
+        write_json(response, SimpleWeb::StatusCode::success_ok, {{"status", "ok"}});
+        return;
+      case session_trace::upload_result_e::unknown_trace:
+        write_json(response, SimpleWeb::StatusCode::client_error_not_found, {{"status", "error"}, {"message", "No session trace has that id"}});
+        return;
+      case session_trace::upload_result_e::wrong_client:
+        write_json(response, SimpleWeb::StatusCode::client_error_forbidden, {{"status", "error"}, {"message", "The session trace belongs to another client"}});
+        return;
+      case session_trace::upload_result_e::closed:
+        write_json(response, SimpleWeb::StatusCode::client_error_gone, {{"status", "error"}, {"message", "The session ended too long ago"}});
+        return;
+      case session_trace::upload_result_e::too_large:
+        write_json(response, SimpleWeb::StatusCode::client_error_payload_too_large, {{"status", "error"}, {"message", "The part is too large"}});
+        return;
+      case session_trace::upload_result_e::bad_encoding:
+        write_json(response, SimpleWeb::StatusCode::client_error_bad_request, {{"status", "error"}, {"message", "The part couldn't be decompressed"}});
+        return;
+      case session_trace::upload_result_e::write_failed:
+        break;
+    }
+    write_json(response, SimpleWeb::StatusCode::server_error_internal_server_error, {{"status", "error"}, {"message", "The part couldn't be stored"}});
   }
 
   /**
@@ -1887,6 +1994,7 @@ namespace nvhttp {
     https_server.resource["^/cancel$"]["GET"] = cancel;
     https_server.resource["^/clientcommands$"]["GET"] = clientcommands;
     https_server.resource["^/runclientcommand$"]["GET"] = runclientcommand;
+    https_server.resource["^/sessiontrace$"]["POST"] = sessiontrace;
 
     https_server.config.reuse_address = true;
     https_server.config.address = net::get_bind_address(address_family);

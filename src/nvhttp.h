@@ -24,6 +24,10 @@
 // local includes
 #include "crypto.h"
 
+namespace rtsp_stream {
+  struct launch_session_t;
+}
+
 /**
  * @brief Contains all the functions and variables related to the nvhttp (GameStream) server.
  */
@@ -387,6 +391,35 @@ namespace nvhttp {
    * @examples_end
    */
   void quit_session();
+
+  /**
+   * @brief Check whether the client asked for its session to be traced.
+   *
+   * @param args Arguments of the launch or resume request.
+   * @return `true` when `sessionTrace` is set and not 0.
+   */
+  bool session_trace_requested(const SimpleWeb::CaseInsensitiveMultimap &args);
+
+  /**
+   * @brief Start tracing a session when the client asks for it, or when every session is traced.
+   *
+   * @details The trace is kept in the session's folder under session_trace::default_root(). See session_trace.h.
+   *
+   * @param args Arguments of the launch or resume request.
+   * @param launch_session The session, which keeps the trace.
+   * @param appid ID of the app launched or resumed.
+   * @param resume Whether the client resumed the app.
+   */
+  void start_session_trace(const SimpleWeb::CaseInsensitiveMultimap &args, rtsp_stream::launch_session_t &launch_session, int appid, bool resume);
+
+  /**
+   * @brief Give the client the ID of its session's trace, when it asked for one.
+   *
+   * @param tree Response to the launch or resume request.
+   * @param args Arguments of the request.
+   * @param launch_session The session.
+   */
+  void put_session_trace_id(boost::property_tree::ptree &tree, const SimpleWeb::CaseInsensitiveMultimap &args, const rtsp_stream::launch_session_t &launch_session);
 
 #ifdef SUNSHINE_TESTS
   /**

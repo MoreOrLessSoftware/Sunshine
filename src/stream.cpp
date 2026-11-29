@@ -4,6 +4,7 @@
  */
 
 // standard includes
+#include <array>
 #include <cstring>
 #include <fstream>
 #include <future>
@@ -32,6 +33,7 @@ extern "C" {
 #include "platform/common.h"
 #include "process.h"
 #include "pyrowave_records.h"
+#include "session_trace.h"
 #include "stream.h"
 #include "sync.h"
 #include "system_tray.h"
@@ -633,6 +635,7 @@ namespace stream {
     std::string client_cert;  ///< PEM certificate for the paired client owning the stream.
     std::string input_session_id;  ///< Stable client identity used to retain input devices across resume.
     std::string client_uuid;  ///< UUID of the paired client, or empty when it's unknown.
+    std::shared_ptr<session_trace::recording_t> trace;  ///< The session's trace, when it is traced. See session_trace.h.
 
     safe::mail_raw_t::event_t<bool> shutdown_event;  ///< Event raised when the stream should shut down.
     safe::signal_t controlEnd;  ///< Signal raised when the control channel exits.
@@ -721,6 +724,33 @@ namespace stream {
   int session_video_send_rate(int requested, int host_default) {
     // The same range the host's own setting allows
     return requested >= 100 && requested <= 100000 ? requested : host_default;
+  }
+
+  nlohmann::json stream_description(const config_t &config) {
+    static constexpr std::array codecs {"H.264", "HEVC", "AV1", "PyroWave"};
+    const auto &video = config.monitor;
+    return {
+      {"codec", video.videoFormat >= 0 && video.videoFormat < (int) codecs.size() ? codecs[video.videoFormat] : "unknown"},
+      {"width", video.width},
+      {"height", video.height},
+      {"fps", video.framerate},
+      {"fps_x100", video.framerateX100},
+      {"fps_uhz", video.framerateUhz},
+      {"bitrate_kbps", video.bitrate},
+      {"bit_depth", video.dynamicRange ? 10 : 8},
+      {"chroma", video.chromaSamplingType ? "4:4:4" : "4:2:0"},
+      {"slices_per_frame", video.slicesPerFrame},
+      {"exact_slices", video.exactSlices},
+      {"ref_frames", video.numRefFrames},
+      {"intra_refresh", video.enableIntraRefresh != 0},
+      {"send_rate_mbps", video.sendRateMbps},
+      {"packet_size", config.packetsize},
+      {"fec_percent", config.fecPercentage},
+      {"min_fec_packets", config.minRequiredFecPackets},
+      {"encryption_flags", config.encryptionFlagsEnabled},
+      {"ml_feature_flags", config.mlFeatureFlags},
+      {"audio_channels", config.audio.channels},
+    };
   }
 
   /**
@@ -1706,24 +1736,6 @@ namespace stream {
 
     logging::min_max_avg_periodic_logger<double> frame_processing_latency_logger(debug, "Frame processing latency", "ms");
 
-    // Where each frame spends its time, written to the latency log, and every sent frame to a
-    // CSV that can be matched with the client's own traces. See frame_trace.h.
-    std::optional<frame_trace::reporter> trace_reporter;
-    std::ofstream trace_csv;
-    frame_trace::trace_clock::time_point previous_present {};
-    std::size_t trace_csv_rows = 0;
-    if (config::sunshine.latency_log) {
-      trace_reporter.emplace();
-
-      const auto csv_path = logging::frame_trace_csv_path(config::sunshine.log_file, std::chrono::system_clock::now());
-      trace_csv.open(csv_path);
-      if (trace_csv) {
-        trace_csv << frame_trace::csv_header();
-        BOOST_LOG(info) << "Writing each sent video frame to "sv << csv_path.string();
-      } else {
-        BOOST_LOG(warning) << "Couldn't open "sv << csv_path.string() << " for the per-frame trace"sv;
-      }
-    }
     using trace_clock = frame_trace::trace_clock;
 
     logging::time_delta_periodic_logger frame_send_batch_latency_logger(debug, "Network: each send_batch() latency");
@@ -1991,26 +2003,14 @@ namespace stream {
       session->video.lowseq = lowseq + shards.size();
     };
 
-    // Marks a traced frame as sent, and writes it to the latency log and the per-frame CSV
-    auto report_sent = [&](frame_trace::trace_t &trace) {
-      if (!trace_reporter) {
+    // Marks a frame as sent, and writes it to the session's trace when it is traced. See session_trace.h.
+    auto report_sent = [&](session_t *session, frame_trace::trace_t &trace) {
+      if (!session->trace) {
         return;
       }
 
       trace.mark(frame_trace::point_e::sent);
-      for (const auto &line : trace_reporter->add(trace)) {
-        BOOST_LOG(latency) << line;
-      }
-
-      if (trace_csv) {
-        trace_csv << frame_trace::csv_row(trace, previous_present);
-        previous_present = trace.at[static_cast<std::size_t>(frame_trace::point_e::present)];
-
-        // About once a second, so little is lost if Sunshine stops
-        if (++trace_csv_rows % 120 == 0) {
-          trace_csv.flush();
-        }
-      }
+      session->trace->add_frame(trace);
     };
 
     // Sends what it can of a frame being sent in parts while it is encoded. See video_subframe.h.
@@ -2140,7 +2140,7 @@ namespace stream {
           // The last part carries what is only known once the frame is encoded
           if (state.trace && packet.trace) {
             frame_trace::finish_parts(*state.trace, *packet.trace);
-            report_sent(*state.trace);
+            report_sent(session, *state.trace);
           }
         }
         if (packet.frame_timestamp) {
@@ -2316,7 +2316,7 @@ namespace stream {
         frame_network_latency_logger.second_point_now_and_log();
 
         if (packet->trace) {
-          report_sent(*packet->trace);
+          report_sent(session, *packet->trace);
         }
       } catch (const std::exception &e) {
         BOOST_LOG(error) << "Broadcast video failed "sv << e.what();
@@ -2749,6 +2749,10 @@ namespace stream {
       }
 
       BOOST_LOG(debug) << "Session ended"sv;
+
+      if (session.trace) {
+        session.trace->finish();
+      }
     }
 
     /**
@@ -2809,6 +2813,10 @@ namespace stream {
       session->client_cert = launch_session.client_cert;
       session->input_session_id = launch_session.client_cert.empty() ? launch_session.unique_id : launch_session.client_cert;
       session->client_uuid = launch_session.client_uuid;
+      session->trace = launch_session.trace;
+      if (session->trace) {
+        session->trace->stream_started(stream_description(config));
+      }
 
       session->config = config;
 

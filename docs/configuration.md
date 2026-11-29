@@ -258,16 +258,19 @@ supported on the current platform.
     <tr>
         <td>Description</td>
         <td colspan="2">
-            Trace each video frame through capture, encoding and sending, and write where its time went to a
-            latency log next to the main log file, with `-latency` added to its name. Every 10 seconds the log
-            summarizes each stage with its median, 99th percentile and maximum, and every frame much slower than
-            usual gets a line of its own, to find what causes spikes in host processing latency.
-            Each streaming session also writes every frame it sends to a CSV next to the log file, named for
-            when the session started, with the frame's RTP timestamp in microseconds as Moonlight computes it, so
-            the rows can be matched with client-side traces.
-            @note{Frames are traced with NVENC and PyroWave. For a frame sent in parts, the header is written
-            with its first part, so it can come before the frame is encoded. Takes effect after restarting
-            Sunshine.}
+            Trace every streaming session, not only those whose client asks for it. Each traced session gets a
+            folder under `traces` next to the main log file, named for when it started, the client and the trace ID.
+            It holds `session.json`, which describes the session and the stream, `host-frames.csv` with every frame
+            sent and where its time went through capture, encoding and sending, keyed by the frame's RTP timestamp
+            in microseconds as Moonlight computes it, `host-latency.log`, which summarizes each stage every 10 seconds
+            with its median, 99th percentile and maximum and has a line for every frame much slower than usual, and
+            `host.log`, a copy of the main log from the launch to the end of the session.
+            A client that asks for its session to be traced (`sessionTrace=1` on `/launch` or `/resume`, offered by
+            hosts that send `MlSessionTrace` in `/serverinfo`) is given the trace's ID as `sessionTraceId`, and
+            sends its pacing trace and log to `/sessiontrace` once the stream ends, which are stored in the same
+            folder. The newest 30 sessions are kept, up to 2 GB, and are listed on the Troubleshooting page.
+            @note{For a frame sent in parts, the header is written with its first part, so it can come before the
+            frame is encoded.}
         </td>
     </tr>
     <tr>

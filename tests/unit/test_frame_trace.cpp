@@ -232,11 +232,6 @@ TEST(FrameTraceReporterTest, UsesTheCurrentTimeForFramesNotSent) {
   EXPECT_TRUE(contains(reporter.summarize(), "1 frames"));
 }
 
-TEST(LatencyLogPathTest, IsNextToTheMainLog) {
-  EXPECT_EQ(logging::latency_log_path(std::filesystem::path {"logs"} / "sunshine.log"), std::filesystem::path {"logs"} / "sunshine-latency.log");
-  EXPECT_EQ(logging::latency_log_path("sunshine"), std::filesystem::path {"sunshine-latency"});
-}
-
 namespace {
   /**
    * @brief Split a CSV line into its fields.
@@ -313,13 +308,4 @@ TEST(FrameTraceCsvTest, LeavesTimesOutWithoutAPresentTime) {
   EXPECT_EQ(row[2], "-1");
   EXPECT_EQ(row[3], "-1");
   EXPECT_EQ(row[13], "-1");
-}
-
-TEST(FrameTraceCsvTest, FileIsNamedForTheSessionNextToTheLog) {
-  const auto path = logging::frame_trace_csv_path(std::filesystem::path {"logs"} / "sunshine.log", std::chrono::system_clock::now());
-  EXPECT_EQ(path.parent_path(), std::filesystem::path {"logs"});
-  const auto name = path.filename().string();
-  EXPECT_TRUE(name.starts_with("sunshine-frames-")) << name;
-  EXPECT_TRUE(name.ends_with(".csv")) << name;
-  EXPECT_EQ(name.size(), std::string_view {"sunshine-frames-20261001-153012.csv"}.size()) << name;
 }

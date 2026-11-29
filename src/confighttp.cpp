@@ -57,6 +57,7 @@
 #include "plugins.h"
 #include "process.h"
 #include "rtsp.h"
+#include "session_trace.h"
 #include "system_tray.h"
 #include "utility.h"
 #include "uuid.h"
@@ -1728,6 +1729,94 @@ namespace confighttp {
   }
 
   /**
+   * @brief List the stored session traces, newest first.
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   *
+   * @api_examples{/api/traces| GET| null}
+   */
+  void getTraces(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    print_req(request);
+
+    nlohmann::json traces = nlohmann::json::array();
+    for (const auto &trace : session_trace::list(session_trace::default_root())) {
+      traces.push_back({
+        {"name", trace.name},
+        {"manifest", trace.manifest},
+        {"files", trace.files},
+        {"bytes", trace.bytes},
+      });
+    }
+    send_response(response, {{"status", true}, {"traces", traces}});
+  }
+
+  /**
+   * @brief Download a stored session trace as a zip file.
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   *
+   * @api_examples{/api/traces/20261129-153012-nr200-1a2b3c4d/zip| GET| null}
+   */
+  void getTraceZip(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    print_req(request);
+
+    const std::string name = request->path_match[1];
+    const auto folder = session_trace::find(session_trace::default_root(), name);
+    if (!folder) {
+      not_found(response, request, "Session trace not found");
+      return;
+    }
+
+    const auto zip = session_trace::zip_folder(*folder);
+    if (!zip) {
+      bad_request(response, request, "Unable to read the session trace");
+      return;
+    }
+
+    SimpleWeb::CaseInsensitiveMultimap headers;
+    headers.emplace("Content-Type", "application/zip");
+    headers.emplace("Content-Disposition", std::format("attachment; filename=\"sunshine-trace-{}.zip\"", name));
+    headers.emplace("X-Frame-Options", "DENY");
+    headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
+    response->write(SimpleWeb::StatusCode::success_ok, *zip, headers);
+  }
+
+  /**
+   * @brief Delete a stored session trace.
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   *
+   * @api_examples{/api/traces/20261129-153012-nr200-1a2b3c4d| DELETE| null}
+   */
+  void deleteTrace(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    std::string client_id = get_client_id(request);
+    if (!validate_csrf_token(response, request, client_id)) {
+      return;
+    }
+
+    print_req(request);
+
+    const std::string name = request->path_match[1];
+    if (!session_trace::remove(session_trace::default_root(), name)) {
+      not_found(response, request, "Session trace not found");
+      return;
+    }
+    send_response(response, {{"status", true}});
+  }
+
+  /**
    * @brief Update existing credentials.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
@@ -3226,6 +3315,9 @@ namespace confighttp {
     server.resource["^/api/plugins/rescan$"]["POST"] = rescanPlugins;
     server.resource["^/api/plugins/uninstall$"]["POST"] = uninstallPlugin;
     server.resource["^/api/logs$"]["GET"] = getLogs;
+    server.resource["^/api/traces$"]["GET"] = getTraces;
+    server.resource["^/api/traces/([A-Za-z0-9_-]+)/zip$"]["GET"] = getTraceZip;
+    server.resource["^/api/traces/([A-Za-z0-9_-]+)$"]["DELETE"] = deleteTrace;
     server.resource["^/api/reset-display-device-persistence$"]["POST"] = resetDisplayDevicePersistence;
     server.resource["^/api/reset-portal-token$"]["POST"] = resetPortalToken;
     server.resource["^/api/restart$"]["POST"] = restart;

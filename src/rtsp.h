@@ -6,10 +6,15 @@
 
 // standard includes
 #include <atomic>
+#include <memory>
 
 // local includes
 #include "crypto.h"
 #include "thread_safe.h"
+
+namespace session_trace {
+  class recording_t;
+}
 
 namespace rtsp_stream {
   constexpr auto RTSP_SETUP_PORT = 21;  ///< GameStream base-port offset used for the RTSP setup listener.
@@ -47,6 +52,7 @@ namespace rtsp_stream {
     std::string rtsp_url_scheme;  ///< URL scheme selected by the RTSP SETUP flow.
     uint32_t rtsp_iv_counter;  ///< Counter value mixed into encrypted RTSP IVs.
     std::string client_cert;  ///< PEM certificate for the paired Moonlight client.
+    std::shared_ptr<session_trace::recording_t> trace;  ///< The session's trace, when it is traced. See session_trace.h.
   };
 
   /**

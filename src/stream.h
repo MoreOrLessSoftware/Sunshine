@@ -9,6 +9,7 @@
 
 // lib includes
 #include <boost/asio.hpp>
+#include <nlohmann/json.hpp>
 
 // local includes
 #include "audio.h"
@@ -59,6 +60,14 @@ namespace stream {
    * @return The client's request when it is in the range the host's own setting allows (100 to 100000), otherwise the host's.
    */
   int session_video_send_rate(int requested, int host_default);
+
+  /**
+   * @brief Describe how a stream is set up, for its session trace.
+   *
+   * @param config The stream's settings, as the client asked for them.
+   * @return The codec, resolution, frame rate, bitrate, packet size and the like, as JSON.
+   */
+  nlohmann::json stream_description(const config_t &config);
 
   namespace session {
     /**

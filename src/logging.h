@@ -28,7 +28,6 @@ extern boost::log::sources::severity_logger<int> info;  ///< Info.
 extern boost::log::sources::severity_logger<int> warning;  ///< Warning.
 extern boost::log::sources::severity_logger<int> error;  ///< Error.
 extern boost::log::sources::severity_logger<int> fatal;  ///< Fatal.
-extern boost::log::sources::severity_logger<int> latency;  ///< Video frame latency traces, written to their own file when enabled.
 #ifdef SUNSHINE_TESTS
 extern boost::log::sources::severity_logger<int> tests;
 #endif
@@ -40,39 +39,6 @@ extern boost::log::sources::severity_logger<int> tests;
  * @brief Handles the initialization and deinitialization of the logging system.
  */
 namespace logging {
-  /**
-   * @brief Severity of latency traces. They go to their own file, never to the main log.
-   */
-  inline constexpr int latency_severity {7};
-
-  /**
-   * @brief Find the file latency traces are written to, next to the main log file.
-   *
-   * @param log_file Path to the main log file.
-   * @return The path with "-latency" added to the file name, before the extension.
-   */
-  inline std::filesystem::path latency_log_path(const std::filesystem::path &log_file) {
-    auto name = log_file.stem();
-    name += "-latency";
-    name += log_file.extension();
-    return log_file.parent_path() / name;
-  }
-
-  /**
-   * @brief Find the file a streaming session's per-frame trace is written to, next to the main log file.
-   *
-   * @param log_file Path to the main log file.
-   * @param when When the session started, for a file name of its own.
-   * @return The path, such as "sunshine-frames-20261001-153012.csv" next to "sunshine.log".
-   */
-  inline std::filesystem::path frame_trace_csv_path(const std::filesystem::path &log_file, std::chrono::system_clock::time_point when) {
-    const auto time = std::chrono::system_clock::to_time_t(when);
-    const auto local = *std::localtime(&time);
-    auto name = log_file.stem();
-    name += std::format("-frames-{:04}{:02}{:02}-{:02}{:02}{:02}.csv", local.tm_year + 1900, local.tm_mon + 1, local.tm_mday, local.tm_hour, local.tm_min, local.tm_sec);
-    return log_file.parent_path() / name;
-  }
-
   /**
    * @brief The number of previous log files retained during rotation.
    */
@@ -145,13 +111,44 @@ namespace logging {
    * @brief Rotate the current log file and initialize the logging system.
    * @param min_log_level The minimum log level to output.
    * @param log_file The log file to write to.
-   * @param latency_log Whether to also write latency traces to their own file. See latency_log_path().
    * @return An object that will deinitialize the logging system when it goes out of scope.
    * @examples
    * log_init(2, "sunshine.log");
    * @examples_end
    */
-  [[nodiscard]] std::unique_ptr<deinit_t> init(int min_log_level, const std::string &log_file, bool latency_log = false);
+  [[nodiscard]] std::unique_ptr<deinit_t> init(int min_log_level, const std::string &log_file);
+
+  /**
+   * @brief A copy of the log written to another file while it exists, such as for a session's trace.
+   */
+  class file_copy_t {
+  public:
+    /**
+     * @brief Start copying the log to a file.
+     *
+     * @param path File to append the log to.
+     * @param min_log_level The minimum log level to copy.
+     */
+    file_copy_t(const std::filesystem::path &path, int min_log_level);
+
+    /**
+     * @brief Stop copying the log, once what was logged so far is written.
+     */
+    ~file_copy_t();
+
+    file_copy_t(const file_copy_t &) = delete;
+    file_copy_t &operator=(const file_copy_t &) = delete;
+
+    /**
+     * @brief Check whether the file could be opened.
+     *
+     * @return `true` while the log is copied to it.
+     */
+    bool is_open() const;
+
+  private:
+    boost::shared_ptr<text_sink> _sink;  ///< Sink writing to the file.
+  };
 
   /**
    * @brief Setup AV logging.
