@@ -52,6 +52,22 @@ function addRemappingEntry() {
   <PlatformLayout :platform="platform">
     <template #windows>
       <div id="builtin-device-config" class="config-page">
+        <!-- Display plugins, an alternative to these settings -->
+        <div class="alert alert-info mb-4" role="note">
+          <p class="fw-semibold mb-2">{{ $t('config.dd_plugin_hint_intro') }}</p>
+          <ul class="mb-2">
+            <li>
+              <a href="./plugins#plugin-virtual-display" class="alert-link">Virtual Display</a>
+              {{ $t('config.dd_plugin_hint_virtual_display') }}
+            </li>
+            <li>
+              <a href="./plugins#plugin-display-manager" class="alert-link">Display Manager</a>
+              {{ $t('config.dd_plugin_hint_display_manager') }}
+            </li>
+          </ul>
+          <p class="mb-0">{{ $t('config.dd_plugin_hint_benefits') }}</p>
+        </div>
+
         <!-- Configuration option -->
         <div class="mb-3">
           <label for="dd_configuration_option" class="form-label">
@@ -64,10 +80,6 @@ function addRemappingEntry() {
             <option value="ensure_primary">{{ $t('config.dd_config_ensure_primary') }}</option>
             <option value="ensure_only_display">{{ $t('config.dd_config_ensure_only_display') }}</option>
           </select>
-          <div class="alert alert-info mt-2 mb-0" v-if="config.dd_configuration_option === 'disabled'">
-            {{ $t('config.dd_virtual_display_hint') }}
-            <a href="./plugins" class="alert-link">{{ $t('config.dd_virtual_display_hint_link') }}</a>
-          </div>
         </div>
 
         <!-- Resolution option -->
