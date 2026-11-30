@@ -46,13 +46,23 @@
         <!-- Sidebar navigation -->
         <nav class="config-nav">
           <ul class="nav config-nav-list">
-            <li class="nav-item" v-for="tab in generalTabs" :key="tab.id">
-              <a class="nav-link" :class="{'active': tab.id === currentTab}" href="#"
-                @click="currentTab = tab.id">
-                <component :is="getTabIcon(tab.id)" :size="18" class="icon"></component>
-                {{ $t(tab.nameKey) }}
-              </a>
-            </li>
+            <template v-for="tab in generalTabs" :key="tab.id">
+              <li class="nav-item">
+                <a class="nav-link" :class="{'active': tab.id === currentTab}" href="#"
+                  @click="currentTab = tab.id">
+                  <component :is="getTabIcon(tab.id)" :size="18" class="icon"></component>
+                  {{ $t(tab.nameKey) }}
+                </a>
+              </li>
+              <!-- Sub-pages of this page -->
+              <li class="nav-item" v-for="child in childTabs(tab.id)" :key="child.id">
+                <a class="nav-link config-nav-sub" :class="{'active': child.id === currentTab}" href="#"
+                  @click="currentTab = child.id">
+                  <component :is="getTabIcon(child.id)" :size="16" class="icon"></component>
+                  {{ $t(child.nameKey) }}
+                </a>
+              </li>
+            </template>
           </ul>
           <template v-if="encoderTabs.length">
             <div class="config-nav-heading">{{ $t('config.encoders') }}</div>
@@ -116,6 +126,13 @@
         :platform="platform">
       </video-tab>
 
+      <!-- Built-in Device Config Tab (sub-page of Video) -->
+      <builtin-device-config
+        v-if="currentTab === 'dd'"
+        :config="config"
+        :platform="platform">
+      </builtin-device-config>
+
       <!-- Network Tab -->
       <network
         v-if="currentTab === 'network'"
@@ -164,6 +181,7 @@
   import Advanced from './configs/tabs/Advanced.vue'
   import AudioTab from './configs/tabs/Audio.vue'
   import VideoTab from './configs/tabs/Video.vue'
+  import BuiltinDeviceConfig from './configs/tabs/BuiltinDeviceConfig.vue'
   import ContainerEncoders from './configs/tabs/ContainerEncoders.vue'
   import {$tp, usePlatformI18n} from './platform-i18n'
   import {
@@ -173,6 +191,7 @@
     Gamepad2,
     Gpu,
     Monitor,
+    MonitorCog,
     Network as NetworkIcon,
     Save,
     Search,
@@ -194,6 +213,7 @@
       // They will be accessible via audio-tab, video-tab, container-encoders only.
       AudioTab,
       VideoTab,
+      BuiltinDeviceConfig,
       ContainerEncoders,
       // icons
       Cpu,
@@ -202,6 +222,7 @@
       Gamepad2,
       Gpu,
       Monitor,
+      MonitorCog,
       NetworkIcon,
       Save,
       Search,
@@ -270,6 +291,19 @@
             options: {
               "adapter_name": "",
               "output_name": "",
+              "max_bitrate": 0,
+              "minimum_fps_target": 0,
+              "low_fps_bitrate_boost": 1,
+              "frame_cadence_smoothing": "disabled",
+              "fec_percentage": 20,
+              "video_send_rate": 800,
+            },
+          },
+          {
+            id: "dd",
+            nameKey: "config.category_builtin_device_config",
+            parent: "video",
+            options: {
               "dd_configuration_option": "disabled",
               "dd_resolution_option": "auto",
               "dd_manual_resolution": "",
@@ -280,12 +314,6 @@
               "dd_config_revert_delay": 3000,
               "dd_config_revert_on_disconnect": "disabled",
               "dd_mode_remapping": {"mixed": [], "resolution_only": [], "refresh_rate_only": []},
-              "max_bitrate": 0,
-              "minimum_fps_target": 0,
-              "low_fps_bitrate_boost": 1,
-              "frame_cadence_smoothing": "disabled",
-              "fec_percentage": 20,
-              "video_send_rate": 800,
             },
           },
           {
@@ -417,7 +445,7 @@
     },
     computed: {
       generalTabs() {
-        return this.tabs.filter(tab => !ENCODER_TAB_IDS.has(tab.id));
+        return this.tabs.filter(tab => !ENCODER_TAB_IDS.has(tab.id) && !tab.parent);
       },
       encoderTabs() {
         return this.tabs.filter(tab => ENCODER_TAB_IDS.has(tab.id));
@@ -460,12 +488,12 @@
           }
           if (this.platform === "freebsd" || this.platform === "linux") {
             this.tabs = this.tabs.filter((el) => {
-              return el.id !== "amd" && el.id !== "qsv" && el.id !== "vt";
+              return el.id !== "amd" && el.id !== "qsv" && el.id !== "vt" && el.id !== "dd";
             });
           }
           if (this.platform === "macos") {
             this.tabs = this.tabs.filter((el) => {
-              return el.id !== "amd" && el.id !== "nv" && el.id !== "qsv" && el.id !== "vaapi" && el.id !== "vulkan";
+              return el.id !== "amd" && el.id !== "nv" && el.id !== "qsv" && el.id !== "vaapi" && el.id !== "vulkan" && el.id !== "dd";
             });
           }
 
@@ -502,12 +530,22 @@
         });
     },
     methods: {
+      /**
+       * The sub-pages shown under a page in the sidebar.
+       *
+       * @param {string} parentId ID of the parent page.
+       * @returns {object[]} Tabs whose parent is that page.
+       */
+      childTabs(parentId) {
+        return this.tabs.filter(tab => tab.parent === parentId);
+      },
       getTabIcon(tabId) {
         const iconMap = {
           'general': 'Settings',
           'input': 'Gamepad2',
           'audio': 'Volume2',
           'video': 'Monitor',
+          'dd': 'MonitorCog',
           'network': 'NetworkIcon',
           'files': 'FileCog',
           'advanced': 'Sliders',

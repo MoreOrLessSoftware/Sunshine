@@ -1854,6 +1854,12 @@ p {
     background-color: var(--color-primary);
 }
 
+/* A sub-page, indented under its parent page */
+.config-nav-list .nav-link.config-nav-sub {
+    padding-left: calc(var(--spacing-md) * 2.5);
+    font-size: 0.9rem;
+}
+
 .config-nav-heading {
     margin: var(--spacing-md) var(--spacing-md) var(--spacing-xs);
     font-size: 0.75rem;
@@ -1903,6 +1909,10 @@ p {
     .config-nav-list {
         flex-direction: row;
         flex-wrap: wrap;
+    }
+
+    .config-nav-list .nav-link.config-nav-sub {
+        padding-left: var(--spacing-md);
     }
 
     /* Fill the width rather than growing to fit wide content such as tables */

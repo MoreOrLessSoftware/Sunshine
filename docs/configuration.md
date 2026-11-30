@@ -1148,6 +1148,195 @@ supported on the current platform.
     </tr>
 </table>
 
+### max_bitrate
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            The maximum bitrate (in Kbps) that Sunshine will encode the stream at. If set to 0, it will always use the bitrate requested by Moonlight.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            0
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            max_bitrate = 5000
+            @endcode</td>
+    </tr>
+</table>
+
+### minimum_fps_target
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Sunshine tries to save bandwidth when content on screen is static or a low framerate. Because many clients expect a constant stream of video frames, a certain amount of duplicate frames are sent when this happens. This setting controls the lowest effective framerate a stream can reach.
+            @note{After a new frame, a frame is only repeated once one and a half frame intervals of this framerate have passed, so a game running at or above this framerate is not repeated. Further repeats follow one frame interval apart, and the client shows each repeat on that schedule.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            0
+            @endcode</td>
+    </tr>
+    <tr>
+        <td rowspan="3">Choices</td>
+        <td>0</td>
+        <td>Use half the stream's FPS as the minimum target.</td>
+    </tr>
+    <tr>
+        <td>1-1000</td>
+        <td>Specify your own value. The real minimum may differ from this value.</td>
+    </tr>
+    <tr>
+        <td>-1</td>
+        <td>Never repeat frames. Only new frames are sent, plus frames to recover from lost ones, so frames keep to the game's own cadence. A static screen stays at the quality its last frame was encoded at.</td>
+    </tr>
+</table>
+
+### low_fps_bitrate_boost
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Encoders give each frame the client's bitrate divided by the stream's framerate, so a game rendering
+            60 frames a second in a 120 frame stream is encoded at half the bitrate. With this setting, Sunshine
+            measures how often frames are actually encoded and raises the bitrate to match, so the stream stays
+            close to the bitrate the client asked for. This value is the most the bitrate is multiplied by. Each
+            frame is also kept to a size that can be sent at [video_send_rate](#video_send_rate) within most of the
+            time until the game's next frame, so a boosted frame doesn't delay the ones after it. Set
+            video_send_rate to suit your network for the boost to be sized correctly.
+            @note{Repeated frames count as encoded frames, so the boost is smaller when frames are repeated. Set
+            [minimum_fps_target](#minimum_fps_target) to -1 for the full boost.}
+            @note{Applies to NVENC and PyroWave. Other encoders always use the client's bitrate.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            1
+            @endcode</td>
+    </tr>
+    <tr>
+        <td rowspan="2">Choices</td>
+        <td>1</td>
+        <td>Never raise the bitrate.</td>
+    </tr>
+    <tr>
+        <td>1-8</td>
+        <td>The most the bitrate is multiplied by. 2 covers a 60fps game in a 120fps stream, 4 a 30fps game.</td>
+    </tr>
+</table>
+
+### frame_cadence_smoothing
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Frame generation presents each rendered frame and the frames generated for it as a batch. Paced by
+            the game, the frames of a batch come unevenly, such as 7 ms then 9 ms apart over and over at twice
+            the rendered frame rate, and a client that shows frames by their timestamps shows that as judder.
+            With this setting, Sunshine looks for such a repeating pattern of 2 to 4 frames, and while it lasts,
+            timestamps each frame where it would be if the frames were evenly spaced. Frames are captured and
+            sent as before; only their timestamps change, by at most three tenths of a frame interval.
+            @note{Frames keep the time they were presented at whenever no steady pattern is found: when the
+            cadence is even already, when it is irregular, when a frame was missed, and when the pattern is too
+            lopsided to be pacing error, such as 40 FPS on a 60 Hz display. A milder repeating pattern from
+            another cause is evened out as well, such as 24 FPS video on a 60 Hz display.}
+            @note{The host processing latency sent to the client is measured from the adjusted timestamp, so it
+            reads up to three tenths of a frame interval higher for the frames that were moved.}
+            @note{Windows only, with Desktop Duplication capture.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            disabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            frame_cadence_smoothing = enabled
+            @endcode</td>
+    </tr>
+</table>
+
+### fec_percentage
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Percentage of error correcting packets per data packet in each video frame.
+            0 sends no error correcting packets, so any lost packet loses its frame.
+            @note{A client can ask for its own percentage, from 0 to 255, for its session. That request is used
+            instead of this setting.}
+            @warning{Higher values can correct for more network packet loss,
+            but at the cost of increasing bandwidth usage.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            20
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Range</td>
+        <td colspan="2">0-255</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            fec_percentage = 20
+            @endcode</td>
+    </tr>
+</table>
+
+### video_send_rate
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            The rate, in Mbps, at which each video frame's packets are sent. Sunshine sends a frame's packets at
+            this rate rather than all at once, so they do not overflow buffers along the way. A frame is only shown
+            once all of it has arrived, so at high bitrates a faster rate gets each frame to the client sooner.
+            @warning{Keep this below the speed of the slowest link between the host and the client, such as about
+            800 for gigabit Ethernet or 2000 for 2.5 gigabit. Too high a rate can cause packet loss.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            800
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Range</td>
+        <td colspan="2">100-100000</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            video_send_rate = 2000
+            @endcode</td>
+    </tr>
+</table>
+
+## Built-in Device Config
+
 ### dd_configuration_option
 
 <table>
@@ -1500,193 +1689,6 @@ supported on the current platform.
               ]
             }@endcode
         </td>
-    </tr>
-</table>
-
-### max_bitrate
-
-<table>
-    <tr>
-        <td>Description</td>
-        <td colspan="2">
-            The maximum bitrate (in Kbps) that Sunshine will encode the stream at. If set to 0, it will always use the bitrate requested by Moonlight.
-        </td>
-    </tr>
-    <tr>
-        <td>Default</td>
-        <td colspan="2">@code{}
-            0
-            @endcode</td>
-    </tr>
-    <tr>
-        <td>Example</td>
-        <td colspan="2">@code{}
-            max_bitrate = 5000
-            @endcode</td>
-    </tr>
-</table>
-
-### minimum_fps_target
-
-<table>
-    <tr>
-        <td>Description</td>
-        <td colspan="2">
-            Sunshine tries to save bandwidth when content on screen is static or a low framerate. Because many clients expect a constant stream of video frames, a certain amount of duplicate frames are sent when this happens. This setting controls the lowest effective framerate a stream can reach.
-            @note{After a new frame, a frame is only repeated once one and a half frame intervals of this framerate have passed, so a game running at or above this framerate is not repeated. Further repeats follow one frame interval apart, and the client shows each repeat on that schedule.}
-        </td>
-    </tr>
-    <tr>
-        <td>Default</td>
-        <td colspan="2">@code{}
-            0
-            @endcode</td>
-    </tr>
-    <tr>
-        <td rowspan="3">Choices</td>
-        <td>0</td>
-        <td>Use half the stream's FPS as the minimum target.</td>
-    </tr>
-    <tr>
-        <td>1-1000</td>
-        <td>Specify your own value. The real minimum may differ from this value.</td>
-    </tr>
-    <tr>
-        <td>-1</td>
-        <td>Never repeat frames. Only new frames are sent, plus frames to recover from lost ones, so frames keep to the game's own cadence. A static screen stays at the quality its last frame was encoded at.</td>
-    </tr>
-</table>
-
-### low_fps_bitrate_boost
-
-<table>
-    <tr>
-        <td>Description</td>
-        <td colspan="2">
-            Encoders give each frame the client's bitrate divided by the stream's framerate, so a game rendering
-            60 frames a second in a 120 frame stream is encoded at half the bitrate. With this setting, Sunshine
-            measures how often frames are actually encoded and raises the bitrate to match, so the stream stays
-            close to the bitrate the client asked for. This value is the most the bitrate is multiplied by. Each
-            frame is also kept to a size that can be sent at [video_send_rate](#video_send_rate) within most of the
-            time until the game's next frame, so a boosted frame doesn't delay the ones after it. Set
-            video_send_rate to suit your network for the boost to be sized correctly.
-            @note{Repeated frames count as encoded frames, so the boost is smaller when frames are repeated. Set
-            [minimum_fps_target](#minimum_fps_target) to -1 for the full boost.}
-            @note{Applies to NVENC and PyroWave. Other encoders always use the client's bitrate.}
-        </td>
-    </tr>
-    <tr>
-        <td>Default</td>
-        <td colspan="2">@code{}
-            1
-            @endcode</td>
-    </tr>
-    <tr>
-        <td rowspan="2">Choices</td>
-        <td>1</td>
-        <td>Never raise the bitrate.</td>
-    </tr>
-    <tr>
-        <td>1-8</td>
-        <td>The most the bitrate is multiplied by. 2 covers a 60fps game in a 120fps stream, 4 a 30fps game.</td>
-    </tr>
-</table>
-
-### frame_cadence_smoothing
-
-<table>
-    <tr>
-        <td>Description</td>
-        <td colspan="2">
-            Frame generation presents each rendered frame and the frames generated for it as a batch. Paced by
-            the game, the frames of a batch come unevenly, such as 7 ms then 9 ms apart over and over at twice
-            the rendered frame rate, and a client that shows frames by their timestamps shows that as judder.
-            With this setting, Sunshine looks for such a repeating pattern of 2 to 4 frames, and while it lasts,
-            timestamps each frame where it would be if the frames were evenly spaced. Frames are captured and
-            sent as before; only their timestamps change, by at most three tenths of a frame interval.
-            @note{Frames keep the time they were presented at whenever no steady pattern is found: when the
-            cadence is even already, when it is irregular, when a frame was missed, and when the pattern is too
-            lopsided to be pacing error, such as 40 FPS on a 60 Hz display. A milder repeating pattern from
-            another cause is evened out as well, such as 24 FPS video on a 60 Hz display.}
-            @note{The host processing latency sent to the client is measured from the adjusted timestamp, so it
-            reads up to three tenths of a frame interval higher for the frames that were moved.}
-            @note{Windows only, with Desktop Duplication capture.}
-        </td>
-    </tr>
-    <tr>
-        <td>Default</td>
-        <td colspan="2">@code{}
-            disabled
-            @endcode</td>
-    </tr>
-    <tr>
-        <td>Example</td>
-        <td colspan="2">@code{}
-            frame_cadence_smoothing = enabled
-            @endcode</td>
-    </tr>
-</table>
-
-### fec_percentage
-
-<table>
-    <tr>
-        <td>Description</td>
-        <td colspan="2">
-            Percentage of error correcting packets per data packet in each video frame.
-            0 sends no error correcting packets, so any lost packet loses its frame.
-            @note{A client can ask for its own percentage, from 0 to 255, for its session. That request is used
-            instead of this setting.}
-            @warning{Higher values can correct for more network packet loss,
-            but at the cost of increasing bandwidth usage.}
-        </td>
-    </tr>
-    <tr>
-        <td>Default</td>
-        <td colspan="2">@code{}
-            20
-            @endcode</td>
-    </tr>
-    <tr>
-        <td>Range</td>
-        <td colspan="2">0-255</td>
-    </tr>
-    <tr>
-        <td>Example</td>
-        <td colspan="2">@code{}
-            fec_percentage = 20
-            @endcode</td>
-    </tr>
-</table>
-
-### video_send_rate
-
-<table>
-    <tr>
-        <td>Description</td>
-        <td colspan="2">
-            The rate, in Mbps, at which each video frame's packets are sent. Sunshine sends a frame's packets at
-            this rate rather than all at once, so they do not overflow buffers along the way. A frame is only shown
-            once all of it has arrived, so at high bitrates a faster rate gets each frame to the client sooner.
-            @warning{Keep this below the speed of the slowest link between the host and the client, such as about
-            800 for gigabit Ethernet or 2000 for 2.5 gigabit. Too high a rate can cause packet loss.}
-        </td>
-    </tr>
-    <tr>
-        <td>Default</td>
-        <td colspan="2">@code{}
-            800
-            @endcode</td>
-    </tr>
-    <tr>
-        <td>Range</td>
-        <td colspan="2">100-100000</td>
-    </tr>
-    <tr>
-        <td>Example</td>
-        <td colspan="2">@code{}
-            video_send_rate = 2000
-            @endcode</td>
     </tr>
 </table>
 

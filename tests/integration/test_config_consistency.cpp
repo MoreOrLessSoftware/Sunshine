@@ -32,6 +32,7 @@ protected:
       {"Input", "input"},
       {"Audio", "audio"},
       {"Video", "video"},
+      {"Built-in Device Config", "dd"},
       {"Network", "network"},
       {"Config Files", "files"},
       {"Advanced", "advanced"},

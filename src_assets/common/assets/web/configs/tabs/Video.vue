@@ -2,7 +2,6 @@
 import {ref} from 'vue'
 import AdapterNameSelector from './video/AdapterNameSelector.vue'
 import DisplayOutputSelector from './video/DisplayOutputSelector.vue'
-import DisplayDeviceOptions from "./video/DisplayDeviceOptions.vue";
 import DisplayModesSettings from "./video/DisplayModesSettings.vue";
 
 const props = defineProps([
@@ -21,11 +20,6 @@ const config = ref(props.config)
     />
 
     <DisplayOutputSelector
-      :platform="platform"
-      :config="config"
-    />
-
-    <DisplayDeviceOptions
       :platform="platform"
       :config="config"
     />
