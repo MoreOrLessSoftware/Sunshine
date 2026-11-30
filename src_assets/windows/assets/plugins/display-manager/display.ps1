@@ -545,20 +545,23 @@ function Get-ConnectionName([int]$technology) {
 }
 
 # Picks the refresh rate to use from those a display supports at the client's resolution: the client's own rate when
-# the display has it, otherwise the lowest one above it, otherwise the highest one below it. Rates are whole numbers
-# the way Windows lists them, where a rate just under a whole number (59.94) is listed as the number below it (59).
+# the display has it, otherwise the highest one below it, otherwise the lowest one above it. A rate below the client's
+# is preferred because, with Desktop Duplication, a display refreshing well above the frame rate can hold each frame
+# back by several milliseconds before it is captured (seen at 119.88 Hz for a 97 fps stream), while games still run
+# at the client's frame rate on a slower display when they don't wait for v-sync. Rates are whole numbers the way
+# Windows lists them, where a rate just under a whole number (59.94) is listed as the number below it (59).
 function Select-RefreshRate([int[]]$Available, [decimal]$ClientFps) {
     $wanted = [int][Math]::Floor($ClientFps + [decimal]0.01)
     if ($Available -contains $wanted) {
         return $wanted
     }
-    $higher = @($Available | Where-Object { $_ -gt $wanted } | Sort-Object)
-    if ($higher.Count -gt 0) {
-        return $higher[0]
-    }
     $lower = @($Available | Where-Object { $_ -lt $wanted } | Sort-Object -Descending)
     if ($lower.Count -gt 0) {
         return $lower[0]
+    }
+    $higher = @($Available | Where-Object { $_ -gt $wanted } | Sort-Object)
+    if ($higher.Count -gt 0) {
+        return $higher[0]
     }
     return $null
 }
@@ -616,7 +619,8 @@ function Get-DisplayLabel($display) {
 }
 
 # Turns on the chosen display (or keeps the primary one), turns off the others when asked, makes it the primary
-# display, and sets the client's resolution and the closest refresh rate when the display supports that resolution.
+# display, and sets the client's resolution and the refresh rate Select-RefreshRate picks when the display supports
+# that resolution.
 function Set-StreamDisplay {
     $width = [uint32]$env:SUNSHINE_CLIENT_WIDTH
     $height = [uint32]$env:SUNSHINE_CLIENT_HEIGHT
@@ -674,7 +678,7 @@ function Set-StreamDisplay {
     $rate = Select-RefreshRate $rates $fps
     $current = [DisplayManager]::GetCurrentMode($device)
     if ($current.Width -eq $width -and $current.Height -eq $height -and $current.Frequency -eq $rate) {
-        Write-Output "$name is already at ${width}x${height} $rate Hz, the closest for a $fps fps client (available: $($rates -join ', ') Hz)"
+        Write-Output "$name is already at ${width}x${height} $rate Hz, the rate picked for a $fps fps client (available: $($rates -join ', ') Hz)"
         return
     }
     Write-Output "Setting $name to ${width}x${height} $rate Hz for a $fps fps client (available: $($rates -join ', ') Hz)"
