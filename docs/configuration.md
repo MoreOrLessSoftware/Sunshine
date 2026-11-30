@@ -1171,37 +1171,6 @@ supported on the current platform.
     </tr>
 </table>
 
-### minimum_fps_target
-
-<table>
-    <tr>
-        <td>Description</td>
-        <td colspan="2">
-            Sunshine tries to save bandwidth when content on screen is static or a low framerate. Because many clients expect a constant stream of video frames, a certain amount of duplicate frames are sent when this happens. This setting controls the lowest effective framerate a stream can reach.
-            @note{After a new frame, a frame is only repeated once one and a half frame intervals of this framerate have passed, so a game running at or above this framerate is not repeated. Further repeats follow one frame interval apart, and the client shows each repeat on that schedule.}
-        </td>
-    </tr>
-    <tr>
-        <td>Default</td>
-        <td colspan="2">@code{}
-            0
-            @endcode</td>
-    </tr>
-    <tr>
-        <td rowspan="3">Choices</td>
-        <td>0</td>
-        <td>Use half the stream's FPS as the minimum target.</td>
-    </tr>
-    <tr>
-        <td>1-1000</td>
-        <td>Specify your own value. The real minimum may differ from this value.</td>
-    </tr>
-    <tr>
-        <td>-1</td>
-        <td>Never repeat frames. Only new frames are sent, plus frames to recover from lost ones, so frames keep to the game's own cadence. A static screen stays at the quality its last frame was encoded at.</td>
-    </tr>
-</table>
-
 ### low_fps_bitrate_boost
 
 <table>
@@ -1234,6 +1203,37 @@ supported on the current platform.
     <tr>
         <td>1-8</td>
         <td>The most the bitrate is multiplied by. 2 covers a 60fps game in a 120fps stream, 4 a 30fps game.</td>
+    </tr>
+</table>
+
+### minimum_fps_target
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Sunshine tries to save bandwidth when content on screen is static or a low framerate. Because many clients expect a constant stream of video frames, a certain amount of duplicate frames are sent when this happens. This setting controls the lowest effective framerate a stream can reach.
+            @note{After a new frame, a frame is only repeated once one and a half frame intervals of this framerate have passed, so a game running at or above this framerate is not repeated. Further repeats follow one frame interval apart, and the client shows each repeat on that schedule.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            0
+            @endcode</td>
+    </tr>
+    <tr>
+        <td rowspan="3">Choices</td>
+        <td>0</td>
+        <td>Use half the stream's FPS as the minimum target.</td>
+    </tr>
+    <tr>
+        <td>1-1000</td>
+        <td>Specify your own value. The real minimum may differ from this value.</td>
+    </tr>
+    <tr>
+        <td>-1</td>
+        <td>Never repeat frames. Only new frames are sent, plus frames to recover from lost ones, so frames keep to the game's own cadence. A static screen stays at the quality its last frame was encoded at.</td>
     </tr>
 </table>
 
