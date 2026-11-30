@@ -46,24 +46,31 @@
         <!-- Sidebar navigation -->
         <nav class="config-nav">
           <ul class="nav config-nav-list">
-            <template v-for="tab in generalTabs" :key="tab.id">
-              <li class="nav-item">
-                <a class="nav-link" :class="{'active': tab.id === currentTab}" href="#"
-                  @click="currentTab = tab.id">
-                  <component :is="getTabIcon(tab.id)" :size="18" class="icon"></component>
-                  {{ $t(tab.nameKey) }}
-                </a>
-              </li>
-              <!-- Sub-pages of this page -->
-              <li class="nav-item" v-for="child in childTabs(tab.id)" :key="child.id">
-                <a class="nav-link config-nav-sub" :class="{'active': child.id === currentTab}" href="#"
-                  @click="currentTab = child.id">
-                  <component :is="getTabIcon(child.id)" :size="16" class="icon"></component>
-                  {{ $t(child.nameKey) }}
-                </a>
-              </li>
-            </template>
+            <li class="nav-item" v-for="tab in generalTabs" :key="tab.id">
+              <a class="nav-link" :class="{'active': tab.id === currentPage}" href="#"
+                @click="currentTab = tab.id">
+                <component :is="getTabIcon(tab.id)" :size="18" class="icon"></component>
+                {{ $t(tab.nameKey) }}
+                <!-- How many plugins that are on show as tabs on this page -->
+                <span v-if="pluginsIn(tab.id).length" class="config-nav-count"
+                  :title="$t('config.plugins_active_count', {count: pluginsIn(tab.id).length}, pluginsIn(tab.id).length)">
+                  {{ pluginsIn(tab.id).length }}
+                </span>
+              </a>
+            </li>
           </ul>
+          <template v-if="otherPlugins.length">
+            <div class="config-nav-heading">{{ $t('config.category_plugins') }}</div>
+            <ul class="nav config-nav-list">
+              <li class="nav-item" v-for="plugin in otherPlugins" :key="plugin.id">
+                <a class="nav-link" :class="{'active': pluginTabId(plugin) === currentTab}" href="#"
+                  @click="currentTab = pluginTabId(plugin)">
+                  <blocks :size="18" class="icon"></blocks>
+                  {{ plugin.name }}
+                </a>
+              </li>
+            </ul>
+          </template>
           <template v-if="encoderTabs.length">
             <div class="config-nav-heading">{{ $t('config.encoders') }}</div>
             <ul class="nav config-nav-list">
@@ -97,6 +104,17 @@
           <div class="alert alert-success mb-4" v-if="restarted">
             <b>{{ $t('_common.success') }}</b> {{ $t('config.restart_note') }}
           </div>
+
+          <!-- Sub-pages of the current page, and the plugins that show under it -->
+          <ul class="nav nav-tabs config-page-tabs mb-4" v-if="pageTabs.length > 1">
+            <li class="nav-item" v-for="pageTab in pageTabs" :key="pageTab.id">
+              <a class="nav-link" :class="{'active': pageTab.id === currentTab}" href="#"
+                :aria-current="pageTab.id === currentTab ? 'page' : null"
+                @click.prevent="currentTab = pageTab.id">
+                {{ pageTab.label }}
+              </a>
+            </li>
+          </ul>
 
       <!-- General Tab -->
       <general
@@ -132,6 +150,32 @@
         :config="config"
         :platform="platform">
       </builtin-device-config>
+
+      <!-- Plugin Tab (sub-page of the page the plugin's manifest names) -->
+      <div v-if="currentPlugin" :key="currentPlugin.id" class="config-page">
+        <div class="d-flex flex-wrap align-items-start justify-content-between gap-3 mb-4">
+          <p class="mb-0 flex-grow-1 plugin-description">{{ currentPlugin.summary || currentPlugin.description }}</p>
+          <a class="btn btn-outline-primary flex-shrink-0" :href="'./plugins#plugin-' + encodeURIComponent(currentPlugin.id)">
+            <blocks :size="18" class="icon"></blocks>
+            {{ $t('config.plugin_manage') }}
+          </a>
+        </div>
+        <div v-if="isPluginApplying(currentPlugin)" class="alert alert-primary py-2 d-flex align-items-center gap-2" role="status">
+          <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
+          {{ $t('plugins.applying') }}
+        </div>
+        <div v-else-if="currentPlugin.task && currentPlugin.task.action === 'apply' && currentPlugin.task.status === 'failed'"
+             class="alert alert-danger py-2" role="alert">
+          {{ $t('plugins.apply_failed') }}
+        </div>
+        <div v-if="pluginErrors[currentPlugin.id]" class="alert alert-danger py-2" role="alert">
+          {{ pluginErrors[currentPlugin.id] }}
+        </div>
+        <plugin-options-form v-if="currentPlugin.options.length > 0 && pluginDrafts[currentPlugin.id]"
+                             :plugin="currentPlugin" v-model="pluginDrafts[currentPlugin.id]"
+                             :overrides="pluginOverrides"></plugin-options-form>
+        <plugin-panel v-if="hasConfigPanel(currentPlugin)" :plugin="currentPlugin" class="mb-3"></plugin-panel>
+      </div>
 
       <!-- Network Tab -->
       <network
@@ -183,15 +227,18 @@
   import VideoTab from './configs/tabs/Video.vue'
   import BuiltinDeviceConfig from './configs/tabs/BuiltinDeviceConfig.vue'
   import ContainerEncoders from './configs/tabs/ContainerEncoders.vue'
+  import PluginOptionsForm from './PluginOptionsForm.vue'
+  import PluginPanel from './PluginPanel.vue'
+  import { fetchAppPluginOptions, fetchClientPluginOptions, isDraftDirty, optionsToSave, postPluginOptions } from './plugin_options'
   import {$tp, usePlatformI18n} from './platform-i18n'
   import {
+    Blocks,
     Check,
     Cpu,
     FileCog,
     Gamepad2,
     Gpu,
     Monitor,
-    MonitorCog,
     Network as NetworkIcon,
     Save,
     Search,
@@ -201,6 +248,10 @@
   } from '@lucide/vue'
 
   const ENCODER_TAB_IDS = new Set(["nv", "amd", "qsv", "vaapi", "vt", "vulkan", "sw"]);
+  // Tab IDs of plugins start with this, followed by the plugin ID
+  const PLUGIN_TAB_PREFIX = "plugin:";
+  // How often to check on plugins' apply scripts while they run, in milliseconds
+  const PLUGIN_POLL_MS = 1500;
 
   const app = createApp({
     components: {
@@ -215,14 +266,16 @@
       VideoTab,
       BuiltinDeviceConfig,
       ContainerEncoders,
+      PluginOptionsForm,
+      PluginPanel,
       // icons
+      Blocks,
       Cpu,
       Check,
       FileCog,
       Gamepad2,
       Gpu,
       Monitor,
-      MonitorCog,
       NetworkIcon,
       Save,
       Search,
@@ -238,6 +291,15 @@
         config: null,
         currentTab: "general",
         searchQuery: "",
+        // Plugins from /api/plugins
+        plugins: [],
+        // Edited option values of plugins, by plugin ID
+        pluginDrafts: {},
+        // Why saving a plugin's options failed, by plugin ID
+        pluginErrors: {},
+        // What applications and clients override, for the options forms
+        pluginOverrides: {apps: [], clients: {}, clientNames: {}},
+        pluginPollTimer: null,
         tabs: [ // TODO: Move the options to each Component instead, encapsulate.
           {
             id: "general",
@@ -450,6 +512,55 @@
       encoderTabs() {
         return this.tabs.filter(tab => ENCODER_TAB_IDS.has(tab.id));
       },
+      /**
+       * Plugins that are on and have options or a panel to show here, in plugin order.
+       */
+      configPlugins() {
+        return this.plugins
+          .filter(plugin => this.isPluginOn(plugin) && (plugin.options.length > 0 || this.hasConfigPanel(plugin)))
+          .sort((a, b) => a.order - b.order);
+      },
+      /**
+       * Plugins shown in the Plugins section, since their manifest names no page to show them under.
+       */
+      otherPlugins() {
+        const pages = new Set(this.tabs.map(tab => tab.id));
+        return this.configPlugins.filter(plugin => !pages.has(plugin.config_section));
+      },
+      /**
+       * The sidebar entry the current tab belongs to: its parent page, the page its plugin shows under, or itself.
+       */
+      currentPage() {
+        const tab = this.tabs.find(t => t.id === this.currentTab);
+        if (tab) {
+          return tab.parent || tab.id;
+        }
+        const plugin = this.configPlugins.find(p => this.pluginTabId(p) === this.currentTab);
+        if (plugin && this.tabs.some(t => t.id === plugin.config_section)) {
+          return plugin.config_section;
+        }
+        return this.currentTab;
+      },
+      /**
+       * The tabs above the content: the current page, its sub-pages, then the plugins that show under it.
+       */
+      pageTabs() {
+        const page = this.tabs.find(t => t.id === this.currentPage);
+        if (!page) {
+          return [];
+        }
+        return [
+          {id: page.id, label: this.$t(page.nameKey)},
+          ...this.childTabs(page.id).map(tab => ({id: tab.id, label: this.$t(tab.nameKey)})),
+          ...this.pluginsIn(page.id).map(plugin => ({id: this.pluginTabId(plugin), label: plugin.name})),
+        ];
+      },
+      /**
+       * The plugin the current tab shows, or null when it shows one of Sunshine's pages.
+       */
+      currentPlugin() {
+        return this.configPlugins.find(plugin => this.pluginTabId(plugin) === this.currentTab) || null;
+      },
       allConfigOptions() {
         const options = [];
         this.tabs.forEach(tab => {
@@ -459,6 +570,17 @@
               label: key.replaceAll('_', ' ').replaceAll(/\b\w/g, l => l.toUpperCase()),
               tab: this.$t(tab.nameKey),
               tabId: tab.id
+            });
+          });
+        });
+        // Each plugin option's key is the ID of its field
+        this.configPlugins.forEach(plugin => {
+          plugin.options.forEach(option => {
+            options.push({
+              key: `opt-${plugin.id}-${option.id}`,
+              label: option.label || option.id,
+              tab: plugin.name,
+              tabId: this.pluginTabId(plugin)
             });
           });
         });
@@ -474,6 +596,8 @@
       }
     },
     created() {
+      this.loadPlugins();
+      this.loadPluginOverrides();
       fetch("./api/config")
         .then((r) => r.json())
         .then((r) => {
@@ -529,9 +653,151 @@
           });
         });
     },
+    beforeUnmount() {
+      window.clearTimeout(this.pluginPollTimer);
+    },
     methods: {
       /**
-       * The sub-pages shown under a page in the sidebar.
+       * Tab ID of a plugin's page.
+       *
+       * @param {object} plugin Plugin from `/api/plugins`.
+       * @returns {string} The tab ID.
+       */
+      pluginTabId(plugin) {
+        return PLUGIN_TAB_PREFIX + plugin.id;
+      },
+      /**
+       * Whether a plugin is on: installed, and active unless it only installs something, such as a driver.
+       *
+       * @param {object} plugin Plugin from `/api/plugins`.
+       * @returns {boolean} Whether the plugin is on.
+       */
+      isPluginOn(plugin) {
+        const canTurnOff = !!(plugin.per_stream || plugin.has_status);
+        return plugin.installed && (plugin.active || !canTurnOff);
+      },
+      /**
+       * Whether a plugin has a panel to show here.
+       *
+       * @param {object} plugin Plugin from `/api/plugins`.
+       * @returns {boolean} Whether to show its panel.
+       */
+      hasConfigPanel(plugin) {
+        return !!plugin.panel && plugin.panel.config_page !== false;
+      },
+      /**
+       * Whether a plugin's apply script is running, after its options were saved.
+       *
+       * @param {object} plugin Plugin from `/api/plugins`.
+       * @returns {boolean} Whether new options are being applied.
+       */
+      isPluginApplying(plugin) {
+        return !!plugin.task && plugin.task.status === 'running' && plugin.task.action === 'apply';
+      },
+      /**
+       * The plugins shown as tabs on a page.
+       *
+       * @param {string} section ID of the page.
+       * @returns {object[]} Plugins whose manifest names that page.
+       */
+      pluginsIn(section) {
+        return this.configPlugins.filter(plugin => plugin.config_section === section);
+      },
+      /**
+       * Fetch the plugins, keeping unsaved option edits, and keep checking while an apply script runs. Plugins are
+       * extra: when they can't be loaded, the page works without them.
+       */
+      async loadPlugins() {
+        window.clearTimeout(this.pluginPollTimer);
+        try {
+          const response = await apiFetch("./api/plugins", {method: "GET"});
+          if (!response.ok) {
+            throw new Error(`HTTP ${response.status}`);
+          }
+          const plugins = (await response.json()).plugins || [];
+          const previous = Object.fromEntries(this.plugins.map(plugin => [plugin.id, plugin]));
+          for (const plugin of plugins) {
+            const old = previous[plugin.id];
+            if (!this.pluginDrafts[plugin.id] || (old && !isDraftDirty(this.pluginDrafts[plugin.id], old.config))) {
+              this.pluginDrafts[plugin.id] = {...plugin.config};
+            }
+          }
+          this.plugins = plugins;
+        } catch (error) {
+          console.error("Failed to load plugins", error);
+        }
+        // A plugin page linked to (#plugin-<id>) can only be shown once the plugins are known
+        this.applyPluginHash();
+        if (this.plugins.some(plugin => this.isPluginApplying(plugin))) {
+          this.pluginPollTimer = window.setTimeout(() => this.loadPlugins(), PLUGIN_POLL_MS);
+        }
+      },
+      /**
+       * Fetch what applications and clients override, so plugin options can name them.
+       */
+      async loadPluginOverrides() {
+        try {
+          const [apps, {clients, clientNames}] = await Promise.all([fetchAppPluginOptions(), fetchClientPluginOptions()]);
+          this.pluginOverrides = {apps, clients, clientNames};
+        } catch (error) {
+          console.error("Failed to load the plugin options of applications and clients", error);
+        }
+      },
+      /**
+       * Show the plugin page the URL links to, as `#plugin-<id>`, when that plugin is shown here.
+       */
+      applyPluginHash() {
+        const hash = window.location.hash.substring(1);
+        if (!hash.startsWith("plugin-")) {
+          return;
+        }
+        let id;
+        try {
+          id = decodeURIComponent(hash.substring("plugin-".length));
+        } catch {
+          return;
+        }
+        const plugin = this.configPlugins.find(p => p.id === id);
+        if (plugin) {
+          this.currentTab = this.pluginTabId(plugin);
+        }
+      },
+      /**
+       * Save the options of every plugin shown here that has unsaved edits.
+       *
+       * @returns {Promise<boolean>} Whether all of them saved.
+       */
+      async savePluginOptions() {
+        const dirty = this.configPlugins.filter(plugin => isDraftDirty(this.pluginDrafts[plugin.id], plugin.config));
+        if (dirty.length === 0) {
+          return true;
+        }
+        const results = await Promise.all(dirty.map(async plugin => {
+          this.pluginErrors[plugin.id] = null;
+          const result = await postPluginOptions(plugin, optionsToSave(plugin, this.pluginDrafts[plugin.id]));
+          if (!result.ok) {
+            this.pluginErrors[plugin.id] = result.error || this.$t('plugins.action_failure');
+          } else if (!result.applying) {
+            // Take the saved values from the server; while the apply script runs the draft stays, so a failure
+            // leaves the edits ready to save again.
+            this.pluginDrafts[plugin.id] = null;
+          }
+          return result.ok;
+        }));
+        await this.loadPlugins();
+        return results.every(Boolean);
+      },
+      /**
+       * Wait for plugins' apply scripts to finish, so restarting Sunshine doesn't cut them short.
+       */
+      async waitForPluginApply() {
+        while (this.plugins.some(plugin => this.isPluginApplying(plugin))) {
+          await new Promise(resolve => window.setTimeout(resolve, PLUGIN_POLL_MS));
+          await this.loadPlugins();
+        }
+      },
+      /**
+       * The sub-pages shown as tabs on a page.
        *
        * @param {string} parentId ID of the parent page.
        * @returns {object[]} Tabs whose parent is that page.
@@ -545,7 +811,6 @@
           'input': 'Gamepad2',
           'audio': 'Volume2',
           'video': 'Monitor',
-          'dd': 'MonitorCog',
           'network': 'NetworkIcon',
           'files': 'FileCog',
           'advanced': 'Sliders',
@@ -588,20 +853,21 @@
           });
         });
 
-        return apiFetch("./api/config", {
+        const configSaved = apiFetch("./api/config", {
           method: "POST",
           headers: {
             'Content-Type': 'application/json'
           },
           body: JSON.stringify(config),
-        }).then((r) => {
-          if (r.status === 200) {
-            this.saved = true
-            return this.saved
+        }).then((r) => r.status === 200);
+
+        // Plugin options are saved with their plugin, and take effect without a restart
+        return Promise.all([configSaved, this.savePluginOptions()]).then(([savedConfig, savedPlugins]) => {
+          if (!savedPlugins) {
+            notify.error(this.$t('config.plugin_save_failed'));
           }
-          else {
-            return false
-          }
+          this.saved = savedConfig;
+          return savedConfig && savedPlugins;
         });
       },
       apply() {
@@ -610,6 +876,7 @@
 
         saved.then(async (result) => {
           if (result === true) {
+            await this.waitForPluginApply();
             this.restarted = true;
             try {
               // Shows the restart until Sunshine is back; the page keeps its tab and settings
@@ -690,6 +957,10 @@
         if (hash) {
           // remove the # from the hash
           let stripped_hash = hash.substring(1);
+          if (stripped_hash.startsWith("plugin-")) {
+            this.applyPluginHash();
+            return;
+          }
 
           this.tabs.forEach(tab => {
             Object.keys(tab.options).forEach(key => {

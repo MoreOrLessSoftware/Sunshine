@@ -4,6 +4,7 @@
  */
 // standard includes
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <chrono>
@@ -59,6 +60,11 @@ namespace plugins {
      */
     constexpr auto GUIDE_FILE = "PLUGIN_GUIDE.md";
     constexpr auto HELPERS_FILE = "PluginHelpers.ps1";  ///< Functions any plugin script can dot-source, next to the guide.
+
+    /**
+     * @brief Pages of the web UI's configuration a plugin's settings can appear under, rather than its Plugins section.
+     */
+    constexpr std::array<std::string_view, 2> CONFIG_SECTIONS {"input", "video"};
 
     /**
      * @brief Order given to plugins whose manifest does not set one.
@@ -771,6 +777,13 @@ namespace plugins {
           return std::nullopt;
         }
         panel.height = node["height"].get<int>();
+      }
+      if (node.contains("config_page")) {
+        if (!node["config_page"].is_boolean()) {
+          error = "panel 'config_page' must be a boolean";
+          return std::nullopt;
+        }
+        panel.config_page = node["config_page"].get<bool>();
       }
       return panel;
     }
@@ -1542,6 +1555,13 @@ namespace plugins {
       return std::nullopt;
     }
     if (!read_string(node, "icon", manifest.icon, error)) {
+      return std::nullopt;
+    }
+    if (!read_string(node, "config_section", manifest.config_section, error)) {
+      return std::nullopt;
+    }
+    if (!manifest.config_section.empty() && std::ranges::find(CONFIG_SECTIONS, manifest.config_section) == CONFIG_SECTIONS.end()) {
+      error = "'config_section' must be \"input\" or \"video\"";
       return std::nullopt;
     }
     if (node.contains("panel")) {
@@ -2777,7 +2797,7 @@ namespace plugins {
       }
       json panel = nullptr;
       if (manifest.panel) {
-        panel = {{"height", manifest.panel->height}, {"fit", manifest.panel->fit}, {"proxy", manifest.panel->port != 0}};
+        panel = {{"height", manifest.panel->height}, {"fit", manifest.panel->fit}, {"proxy", manifest.panel->port != 0}, {"config_page", manifest.panel->config_page}};
       }
 
       result.push_back({
@@ -2803,6 +2823,7 @@ namespace plugins {
         {"actions", std::move(actions)},
         {"client_commands", std::move(client_commands)},
         {"icon", manifest.icon},
+        {"config_section", manifest.config_section},
         {"panel", std::move(panel)},
         {"installed", state.installed},
         {"installed_version", state.installed_version},

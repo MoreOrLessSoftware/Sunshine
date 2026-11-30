@@ -9,6 +9,7 @@
   "notice": "The controller must already be set up for Wi-Fi with the stadiacast-provision tool. A controller that is new or was reset waits in Bluetooth setup mode for it. The original Stadiacast project on GitHub explains how.",
   "notice_url": "https://github.com/jkfran/stadiacast#quick-start",
   "order": 50,
+  "config_section": "input",
   "elevated": true,
   "parallel": true,
   "scripts": {
@@ -34,7 +35,8 @@
   "panel": {
     "file": "panel.html",
     "port": 8008,
-    "height": "auto"
+    "height": "auto",
+    "config_page": false
   },
   "options": [
     {

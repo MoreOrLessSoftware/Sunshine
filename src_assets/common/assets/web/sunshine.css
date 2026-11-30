@@ -1788,6 +1788,16 @@ p {
     border-bottom-color: var(--color-primary);
 }
 
+/* The sub-pages of a configuration page: smaller, so they usually fit on one row */
+.config-page-tabs {
+    gap: 0.125rem;
+}
+
+.config-page-tabs .nav-link {
+    padding: var(--spacing-sm) 0.75rem;
+    font-size: 0.875rem;
+}
+
 /* ==========================================================================
    Container & Layout
    ========================================================================== */
@@ -1854,10 +1864,23 @@ p {
     background-color: var(--color-primary);
 }
 
-/* A sub-page, indented under its parent page */
-.config-nav-list .nav-link.config-nav-sub {
-    padding-left: calc(var(--spacing-md) * 2.5);
-    font-size: 0.9rem;
+/* Number of active plugins shown as tabs on a page */
+.config-nav-count {
+    margin-left: auto;
+    min-width: 1.25rem;
+    padding: 0 0.4rem;
+    border-radius: 999px;
+    background-color: var(--color-border);
+    color: var(--color-text-base);
+    font-size: 0.75rem;
+    font-weight: 600;
+    line-height: 1.25rem;
+    text-align: center;
+}
+
+.config-nav-list .nav-link.active .config-nav-count {
+    background-color: var(--color-on-primary);
+    color: var(--color-primary);
 }
 
 .config-nav-heading {
@@ -1909,10 +1932,6 @@ p {
     .config-nav-list {
         flex-direction: row;
         flex-wrap: wrap;
-    }
-
-    .config-nav-list .nav-link.config-nav-sub {
-        padding-left: var(--spacing-md);
     }
 
     /* Fill the width rather than growing to fit wide content such as tables */

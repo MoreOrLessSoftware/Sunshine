@@ -7,6 +7,7 @@
   "author": "Sunshine",
   "homepage": "https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download/",
   "order": 200,
+  "config_section": "video",
   "elevated": true,
   "parallel": true,
   "scripts": {

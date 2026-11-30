@@ -196,6 +196,7 @@ namespace plugins {
     int port = 0;  ///< Local port `/api/plugins/proxy` forwards GET requests to, or 0 for none.
     int height = 360;  ///< Height of the panel in pixels, or its height until its content is measured when `fit` is set.
     bool fit = false;  ///< Whether the panel grows and shrinks to fit its content, from `"height": "auto"`.
+    bool config_page = true;  ///< Whether the panel also shows on the plugin's page in the web UI's configuration.
   };
 
   /**
@@ -223,6 +224,7 @@ namespace plugins {
     std::vector<action_t> actions;  ///< Buttons that run scripts on demand.
     std::vector<client_command_t> client_commands;  ///< Commands added to clients' overlay menus.
     std::string icon;  ///< Icon of the plugin's group in clients' overlay menus, or empty for the clients' default.
+    std::string config_section;  ///< Page of the web UI's configuration the plugin's settings appear under while it is on, `input` or `video`, or empty for the configuration's Plugins section.
     std::optional<panel_t> panel;  ///< Page shown on the plugin's card.
     std::filesystem::path dir;  ///< Directory containing the manifest.
     bool builtin;  ///< Whether the plugin ships with Sunshine.

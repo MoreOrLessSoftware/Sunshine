@@ -122,6 +122,7 @@ namespace {
       {"idle_only", true},
       {"restart_after_change", true},
       {"default_active", true},
+      {"config_section", "video"},
       {"scripts", {{"install", "install.ps1"}, {"uninstall", "uninstall.ps1"}, {"do", "do.ps1"}, {"undo", "undo.ps1"}, {"status", "status.ps1"}}},
       {"options", json::array({
                     {{"id", "enabled"}, {"type", "boolean"}, {"label", "Enabled"}, {"default", true}},
@@ -268,6 +269,7 @@ TEST_F(PluginsTest, ParseManifestAppliesDefaults) {
   EXPECT_FALSE(manifest->idle_only);
   EXPECT_FALSE(manifest->restart_after_change);
   EXPECT_FALSE(manifest->default_active);
+  EXPECT_TRUE(manifest->config_section.empty());
   EXPECT_TRUE(manifest->scripts.status.empty());
   EXPECT_TRUE(manifest->builtin);
   EXPECT_EQ(manifest->dir, builtin_dir);
@@ -294,6 +296,7 @@ TEST_F(PluginsTest, ParseManifestReadsEveryField) {
   EXPECT_TRUE(manifest->idle_only);
   EXPECT_TRUE(manifest->restart_after_change);
   EXPECT_TRUE(manifest->default_active);
+  EXPECT_EQ(manifest->config_section, "video");
   EXPECT_EQ(manifest->scripts.status, "status.ps1");
   EXPECT_FALSE(manifest->builtin);
   EXPECT_EQ(manifest->scripts.install, "install.ps1");
@@ -382,6 +385,8 @@ INSTANTIATE_TEST_SUITE_P(
     invalid_manifest_t {"IdleOnlyNotBoolean", R"({"id":"p","idle_only":"yes"})", "'idle_only' must be a boolean"},
     invalid_manifest_t {"RestartAfterChangeNotBoolean", R"({"id":"p","restart_after_change":1})", "'restart_after_change' must be a boolean"},
     invalid_manifest_t {"DefaultActiveNotBoolean", R"({"id":"p","default_active":1})", "'default_active' must be a boolean"},
+    invalid_manifest_t {"ConfigSectionNotString", R"({"id":"p","config_section":1})", "'config_section' must be a string"},
+    invalid_manifest_t {"ConfigSectionUnknown", R"({"id":"p","config_section":"general"})", "'config_section' must be \"input\" or \"video\""},
     invalid_manifest_t {"StatusScriptMissing", R"({"id":"p","scripts":{"status":"missing.ps1"}})", "script 'missing.ps1' does not exist"},
     invalid_manifest_t {"ScriptsNotObject", R"({"id":"p","scripts":[]})", "'scripts' must be an object"},
     invalid_manifest_t {"ScriptNotString", R"({"id":"p","scripts":{"do":1}})", "'do' must be a string"},
@@ -656,6 +661,7 @@ TEST_F(PluginsTest, ListDescribesPlugins) {
   EXPECT_EQ(plugin["idle_only"], true);
   EXPECT_EQ(plugin["restart_after_change"], true);
   EXPECT_EQ(plugin["default_active"], true);
+  EXPECT_EQ(plugin["config_section"], "video");
   EXPECT_EQ(plugin["has_status"], true);
   EXPECT_EQ(plugin["per_stream"], true);
   EXPECT_EQ(plugin["order"], 100);
@@ -1891,6 +1897,17 @@ TEST_F(PluginsTest, ParseManifestReadsActionsAndPanel) {
   EXPECT_EQ(manifest->panel->port, 8008);
   EXPECT_EQ(manifest->panel->height, 360);
   EXPECT_FALSE(manifest->panel->fit);
+  EXPECT_TRUE(manifest->panel->config_page);
+}
+
+TEST_F(PluginsTest, APanelCanStayOffTheConfigPage) {
+  const auto dir = write_panel_plugin(builtin_dir, "p", 8008);
+  auto node = manifest_with_panel("p", 8008);
+  node["panel"]["config_page"] = false;
+  std::string error;
+  const auto manifest = plugins::parse_manifest(node, dir, true, error);
+  ASSERT_TRUE(manifest) << error;
+  EXPECT_FALSE(manifest->panel->config_page);
 }
 
 TEST_F(PluginsTest, APanelCanFitItsContent) {
@@ -1925,6 +1942,7 @@ TEST_F(PluginsTest, InvalidActionsAndPanelsAreRejected) {
     {R"({"id":"p","panel":{"file":"panel.html","port":"8008"}})", "'port' must be an integer from 1 to 65535"},
     {R"({"id":"p","panel":{"file":"panel.html","height":50}})", "'height' must be \"auto\" or an integer from 100 to 2000"},
     {R"({"id":"p","panel":{"file":"panel.html","height":"tall"}})", "'height' must be \"auto\" or an integer"},
+    {R"({"id":"p","panel":{"file":"panel.html","config_page":1}})", "panel 'config_page' must be a boolean"},
   };
   for (const auto &[manifest, expected] : cases) {
     std::string error;
@@ -1942,7 +1960,7 @@ TEST_F(PluginsTest, ListDescribesActionsAndPanel) {
   const auto plugin = find_plugin(list, "p");
   ASSERT_EQ(plugin["actions"].size(), 2);
   EXPECT_EQ(plugin["actions"][0], json({{"id", "test_start"}, {"label", "Start test"}, {"description", "Starts the service"}}));
-  EXPECT_EQ(plugin["panel"], json({{"height", 360}, {"fit", false}, {"proxy", true}}));
+  EXPECT_EQ(plugin["panel"], json({{"height", 360}, {"fit", false}, {"proxy", true}, {"config_page", true}}));
 
   const auto plain = find_plugin(list, "plain");
   EXPECT_TRUE(plain["actions"].empty());
