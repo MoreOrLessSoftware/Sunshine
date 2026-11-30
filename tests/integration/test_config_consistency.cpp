@@ -30,7 +30,8 @@ protected:
     expectedDocToTabMapping = {
       {"General", "general"},
       {"Input", "input"},
-      {"Audio/Video", "av"},
+      {"Audio", "audio"},
+      {"Video", "video"},
       {"Network", "network"},
       {"Config Files", "files"},
       {"Advanced", "advanced"},

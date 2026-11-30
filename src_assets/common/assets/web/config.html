@@ -102,13 +102,19 @@
         :platform="platform">
       </inputs>
 
-      <!-- Audio/Video Tab -->
-      <audio-video
-        v-if="currentTab === 'av'"
+      <!-- Audio Tab -->
+      <audio-tab
+        v-if="currentTab === 'audio'"
         :config="config"
-        :platform="platform"
-      >
-      </audio-video>
+        :platform="platform">
+      </audio-tab>
+
+      <!-- Video Tab -->
+      <video-tab
+        v-if="currentTab === 'video'"
+        :config="config"
+        :platform="platform">
+      </video-tab>
 
       <!-- Network Tab -->
       <network
@@ -156,7 +162,8 @@
   import Network from './configs/tabs/Network.vue'
   import Files from './configs/tabs/Files.vue'
   import Advanced from './configs/tabs/Advanced.vue'
-  import AudioVideo from './configs/tabs/AudioVideo.vue'
+  import AudioTab from './configs/tabs/Audio.vue'
+  import VideoTab from './configs/tabs/Video.vue'
   import ContainerEncoders from './configs/tabs/ContainerEncoders.vue'
   import {$tp, usePlatformI18n} from './platform-i18n'
   import {
@@ -165,6 +172,7 @@
     FileCog,
     Gamepad2,
     Gpu,
+    Monitor,
     Network as NetworkIcon,
     Save,
     Search,
@@ -183,8 +191,9 @@
       Network,
       Files,
       Advanced,
-      // They will be accessible via audio-video, container-encoders only.
-      AudioVideo,
+      // They will be accessible via audio-tab, video-tab, container-encoders only.
+      AudioTab,
+      VideoTab,
       ContainerEncoders,
       // icons
       Cpu,
@@ -192,6 +201,7 @@
       FileCog,
       Gamepad2,
       Gpu,
+      Monitor,
       NetworkIcon,
       Save,
       Search,
@@ -245,13 +255,19 @@
             },
           },
           {
-            id: "av",
-            nameKey: "config.category_audio_video",
+            id: "audio",
+            nameKey: "config.category_audio",
             options: {
               "audio_sink": "",
               "virtual_sink": "",
               "stream_audio": "enabled",
               "install_steam_audio_drivers": "enabled",
+            },
+          },
+          {
+            id: "video",
+            nameKey: "config.category_video",
+            options: {
               "adapter_name": "",
               "output_name": "",
               "dd_configuration_option": "disabled",
@@ -267,7 +283,9 @@
               "max_bitrate": 0,
               "minimum_fps_target": 0,
               "low_fps_bitrate_boost": 1,
-              "frame_cadence_smoothing": "disabled"
+              "frame_cadence_smoothing": "disabled",
+              "fec_percentage": 20,
+              "video_send_rate": 800,
             },
           },
           {
@@ -303,8 +321,6 @@
             id: "advanced",
             nameKey: "config.category_advanced",
             options: {
-              "fec_percentage": 20,
-              "video_send_rate": 800,
               "qp": 28,
               "min_threads": 2,
               "hevc_mode": 0,
@@ -490,7 +506,8 @@
         const iconMap = {
           'general': 'Settings',
           'input': 'Gamepad2',
-          'av': 'Volume2',
+          'audio': 'Volume2',
+          'video': 'Monitor',
           'network': 'NetworkIcon',
           'files': 'FileCog',
           'advanced': 'Sliders',

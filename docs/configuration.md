@@ -828,7 +828,7 @@ supported on the current platform.
     </tr>
 </table>
 
-## Audio/Video
+## Audio
 
 ### audio_sink
 
@@ -977,6 +977,8 @@ supported on the current platform.
             @endcode</td>
     </tr>
 </table>
+
+## Video
 
 ### adapter_name
 
@@ -1625,6 +1627,69 @@ supported on the current platform.
     </tr>
 </table>
 
+### fec_percentage
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Percentage of error correcting packets per data packet in each video frame.
+            0 sends no error correcting packets, so any lost packet loses its frame.
+            @note{A client can ask for its own percentage, from 0 to 255, for its session. That request is used
+            instead of this setting.}
+            @warning{Higher values can correct for more network packet loss,
+            but at the cost of increasing bandwidth usage.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            20
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Range</td>
+        <td colspan="2">0-255</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            fec_percentage = 20
+            @endcode</td>
+    </tr>
+</table>
+
+### video_send_rate
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            The rate, in Mbps, at which each video frame's packets are sent. Sunshine sends a frame's packets at
+            this rate rather than all at once, so they do not overflow buffers along the way. A frame is only shown
+            once all of it has arrived, so at high bitrates a faster rate gets each frame to the client sooner.
+            @warning{Keep this below the speed of the slowest link between the host and the client, such as about
+            800 for gigabit Ethernet or 2000 for 2.5 gigabit. Too high a rate can cause packet loss.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            800
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Range</td>
+        <td colspan="2">100-100000</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            video_send_rate = 2000
+            @endcode</td>
+    </tr>
+</table>
+
 ## Network
 
 ### upnp
@@ -2142,69 +2207,6 @@ supported on the current platform.
 </table>
 
 ## Advanced
-
-### fec_percentage
-
-<table>
-    <tr>
-        <td>Description</td>
-        <td colspan="2">
-            Percentage of error correcting packets per data packet in each video frame.
-            0 sends no error correcting packets, so any lost packet loses its frame.
-            @note{A client can ask for its own percentage, from 0 to 255, for its session. That request is used
-            instead of this setting.}
-            @warning{Higher values can correct for more network packet loss,
-            but at the cost of increasing bandwidth usage.}
-        </td>
-    </tr>
-    <tr>
-        <td>Default</td>
-        <td colspan="2">@code{}
-            20
-            @endcode</td>
-    </tr>
-    <tr>
-        <td>Range</td>
-        <td colspan="2">0-255</td>
-    </tr>
-    <tr>
-        <td>Example</td>
-        <td colspan="2">@code{}
-            fec_percentage = 20
-            @endcode</td>
-    </tr>
-</table>
-
-### video_send_rate
-
-<table>
-    <tr>
-        <td>Description</td>
-        <td colspan="2">
-            The rate, in Mbps, at which each video frame's packets are sent. Sunshine sends a frame's packets at
-            this rate rather than all at once, so they do not overflow buffers along the way. A frame is only shown
-            once all of it has arrived, so at high bitrates a faster rate gets each frame to the client sooner.
-            @warning{Keep this below the speed of the slowest link between the host and the client, such as about
-            800 for gigabit Ethernet or 2000 for 2.5 gigabit. Too high a rate can cause packet loss.}
-        </td>
-    </tr>
-    <tr>
-        <td>Default</td>
-        <td colspan="2">@code{}
-            800
-            @endcode</td>
-    </tr>
-    <tr>
-        <td>Range</td>
-        <td colspan="2">100-100000</td>
-    </tr>
-    <tr>
-        <td>Example</td>
-        <td colspan="2">@code{}
-            video_send_rate = 2000
-            @endcode</td>
-    </tr>
-</table>
 
 ### qp
 

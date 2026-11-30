@@ -71,7 +71,7 @@ Using *Virtual Display* with a refresh rate multiplier together with *RTSS Frame
 the stream while keeping games capped at the client frame rate.
 
 While *Virtual Display* or *Display Manager* runs for an application, Sunshine skips its *Device configuration* setting
-(Audio/Video) for that stream, so the plugin alone sets up the displays. Only one plugin that sets up the displays runs
+(Video) for that stream, so the plugin alone sets up the displays. Only one plugin that sets up the displays runs
 for a stream: when both are active for an application, the first in plugin order runs and the other is skipped, unless
 the client turned the first one off. Exclude the one you don't want from the application, or turn it off for a client. Applications that exclude the plugin use *Device configuration*
 as usual.

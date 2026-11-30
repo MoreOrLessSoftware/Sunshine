@@ -2,10 +2,6 @@
 import {ref} from 'vue'
 import {$tp} from '../../platform-i18n'
 import PlatformLayout from '../../PlatformLayout.vue'
-import AdapterNameSelector from './audiovideo/AdapterNameSelector.vue'
-import DisplayOutputSelector from './audiovideo/DisplayOutputSelector.vue'
-import DisplayDeviceOptions from "./audiovideo/DisplayDeviceOptions.vue";
-import DisplayModesSettings from "./audiovideo/DisplayModesSettings.vue";
 import Checkbox from "../../Checkbox.vue";
 
 const props = defineProps([
@@ -17,7 +13,7 @@ const config = ref(props.config)
 </script>
 
 <template>
-  <div id="audio-video" class="config-page">
+  <div id="audio" class="config-page">
     <!-- Audio Sink -->
     <div class="mb-3">
       <label for="audio_sink" class="form-label">{{ $t('config.audio_sink') }}</label>
@@ -74,28 +70,6 @@ const config = ref(props.config)
               v-model="config.stream_audio"
               default="true"
     ></Checkbox>
-
-    <AdapterNameSelector
-        :platform="platform"
-        :config="config"
-    />
-
-    <DisplayOutputSelector
-      :platform="platform"
-      :config="config"
-    />
-
-    <DisplayDeviceOptions
-      :platform="platform"
-      :config="config"
-    />
-
-    <!-- Display Modes -->
-    <DisplayModesSettings
-        :platform="platform"
-        :config="config"
-    />
-
   </div>
 </template>
 
