@@ -1554,7 +1554,7 @@ namespace plugins {
     if (node.contains("client_commands") && !parse_client_commands(node["client_commands"], dir, manifest.elevated, builtin, manifest.client_commands, error)) {
       return std::nullopt;
     }
-    if (!read_string(node, "icon", manifest.icon, error)) {
+    if (!read_string(node, "icon", manifest.icon, error) || !read_string(node, "menu_label", manifest.menu_label, error)) {
       return std::nullopt;
     }
     if (!read_string(node, "config_section", manifest.config_section, error)) {
@@ -2884,7 +2884,7 @@ namespace plugins {
         continue;
       }
 
-      offered_commands_t plugin {manifest.id, manifest.name, manifest.icon, {}, {}};
+      offered_commands_t plugin {manifest.id, manifest.menu_label.empty() ? manifest.name : manifest.menu_label, manifest.icon, {}, {}};
       const auto data_dir = plugin_data_dir(reg.paths, manifest.id);
       const auto env = script_env(manifest, stream_options(reg, manifest, app_overrides, client_uuid), reg.paths);
       for (const auto &source : manifest.client_commands) {

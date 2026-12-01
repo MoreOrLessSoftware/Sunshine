@@ -224,6 +224,7 @@ namespace plugins {
     std::vector<action_t> actions;  ///< Buttons that run scripts on demand.
     std::vector<client_command_t> client_commands;  ///< Commands added to clients' overlay menus.
     std::string icon;  ///< Icon of the plugin's group in clients' overlay menus, or empty for the clients' default.
+    std::string menu_label;  ///< Label of the plugin's group in clients' overlay menus, or empty for its name.
     std::string config_section;  ///< Page of the web UI's configuration the plugin's settings appear under while it is on, `input` or `video`, or empty for the configuration's Plugins section.
     std::optional<panel_t> panel;  ///< Page shown on the plugin's card.
     std::filesystem::path dir;  ///< Directory containing the manifest.
@@ -745,7 +746,7 @@ namespace plugins {
    */
   struct offered_commands_t {
     std::string id;  ///< Plugin ID.
-    std::string name;  ///< Plugin name, the label of its group.
+    std::string name;  ///< Label of the plugin's group: its `menu_label`, or else its name.
     std::string icon;  ///< Icon of the plugin's group.
     std::vector<client_commands::command_t> grouped;  ///< Commands shown in the plugin's group.
     std::vector<client_commands::command_t> top_level;  ///< Commands shown with the menu's own commands.

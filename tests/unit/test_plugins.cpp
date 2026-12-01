@@ -2408,7 +2408,7 @@ TEST_F(PluginsTest, ParseManifestReadsClientCommands) {
   write_text(builtin_dir / "toggle.ps1", "exit 0\n");
   std::string error;
   auto manifest = plugins::parse_manifest(json::parse(R"({
-    "id": "p", "elevated": true, "icon": "material:pause",
+    "id": "p", "elevated": true, "icon": "material:pause", "menu_label": "Pause",
     "client_commands": [
       {"id": "toggle", "label": "Suspend", "icon": "material:pause_circle", "top_level": true, "script": "toggle.ps1", "args": ["on", "two words"]},
       {"id": "keys", "steps": [[17, 27]], "close_menu": false, "elevated": false}
@@ -2417,6 +2417,7 @@ TEST_F(PluginsTest, ParseManifestReadsClientCommands) {
                                           builtin_dir, true, error);
   ASSERT_TRUE(manifest) << error;
   EXPECT_EQ(manifest->icon, "material:pause");
+  EXPECT_EQ(manifest->menu_label, "Pause");
   ASSERT_EQ(manifest->client_commands.size(), 2);
 
   const auto &toggle = manifest->client_commands[0];
@@ -2463,6 +2464,7 @@ TEST_F(PluginsTest, InvalidClientCommandsAreRejected) {
     {R"({"id":"p","client_commands":[{"id":"a","script":"missing.ps1"}]})", "does not exist"},
     {R"({"id":"p","client_commands":[{"id":"a","label":5,"script":"exists.ps1"}]})", "'label' must be a string"},
     {R"({"id":"p","icon":5})", "'icon' must be a string"},
+    {R"({"id":"p","menu_label":5})", "'menu_label' must be a string"},
   };
   for (const auto &[manifest, expected] : cases) {
     std::string error;
@@ -2495,6 +2497,7 @@ TEST_F(PluginsTest, CommandsLimitedToProgramsFollowTheForegroundProgram) {
 
   client_commands::set_foreground_program_for_testing("GIMP.EXE");
   auto offered = plugins::offered_client_commands({}).at(0);
+  EXPECT_EQ(offered.name, "P");  // the group is named after the plugin without a menu_label
   EXPECT_EQ(ids(offered.grouped), (ids_t {"plugin:p/always", "plugin:p/paint"}));
   EXPECT_EQ(ids(offered.top_level), (ids_t {"plugin:p/top"}));
 
@@ -2514,6 +2517,24 @@ TEST_F(PluginsTest, CommandsLimitedToProgramsFollowTheForegroundProgram) {
   const auto listed = find_plugin(plugins::list(), "p")["client_commands"];
   EXPECT_EQ(listed[0]["programs"], json::array());
   EXPECT_EQ(listed[2]["programs"], json::array({"gimp.exe"}));
+}
+
+TEST_F(PluginsTest, APluginsMenuLabelNamesItsGroup) {
+  write_plugin(builtin_dir, "p", {
+                                   {"id", "p"},
+                                   {"name", "Stadia Controller"},
+                                   {"menu_label", "Stadia"},
+                                   {"icon", "material:stadia_controller"},
+                                   {"client_commands", json::parse(R"([{"id": "audio", "steps": [[27]]}])")},
+                                 });
+  write_text(state_file, R"({"plugins":{"p":{"installed":true,"active":true}}})");
+  plugins::load(paths());
+
+  const auto offered = plugins::offered_client_commands({});
+  ASSERT_EQ(offered.size(), 1);
+  EXPECT_EQ(offered[0].name, "Stadia");
+  EXPECT_EQ(offered[0].icon, "material:stadia_controller");
+  EXPECT_EQ(find_plugin(plugins::list(), "p")["name"], "Stadia Controller");
 }
 
 TEST_F(PluginsTest, APluginCommandCanNeedAProgramToBeRunningRatherThanInFront) {

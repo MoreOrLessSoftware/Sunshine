@@ -139,6 +139,7 @@ the **Plugins** page reads the feed of every plugin imported from a URL, and a p
 | `panel`       | No       | A page shown on the plugin's card once it is installed: `file` (an `.html` file directly inside the plugin folder), and optionally `port` and `height`: in pixels from 100 to 2000 (default 360), or `"auto"` to grow and shrink with the page's content, which then shouldn't set its own height to fill the frame. The panel also shows on the plugin's page in Sunshine's *Configuration* unless `config_page` is `false`, for a panel only useful while setting the plugin up. |
 | `client_commands` | No   | Commands added to Moonlight's in-stream menu while the plugin is active; see [Client commands](#client-commands). |
 | `icon`        | No       | Icon of the plugin's group of client commands in the menu, such as `material:extension` (a [Material Symbols](https://fonts.google.com/icons) name). |
+| `menu_label`  | No       | Label of the plugin's group of client commands in the menu. Defaults to `name`.                                     |
 | `config_section` | No    | While the plugin is on, its options and panel also appear on its own page in Sunshine's *Configuration*: under *Input* for `input`, under *Video* for `video`, and otherwise in the *Plugins* section. |
 
 Each option has an `id` (lowercase letters, digits and `_`, starting with a letter), a `type`, and optionally a
@@ -285,7 +286,7 @@ resumes it later. The connect and disconnect scripts run with the values of the 
 ## Client commands
 A plugin can add commands that Moonlight clients show in their in-stream menu, which run on this host. They're offered while the plugin is installed and active and not turned off for the application being
 streamed. By default a plugin's commands are on a page of their own in the menu, opened by a button named after the
-plugin; a command with `"top_level": true` is shown with the menu's own commands instead.
+plugin (or its `menu_label`); a command with `"top_level": true` is shown with the menu's own commands instead.
 
 | Field        | Required | Description                                                                                        |
 |--------------|----------|----------------------------------------------------------------------------------------------------|
