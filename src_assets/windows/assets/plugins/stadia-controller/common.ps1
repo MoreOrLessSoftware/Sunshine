@@ -198,12 +198,17 @@ function Start-Receiver {
     if ($env:SUNSHINE_PLUGIN_OPT_DEADZONE -eq 'false') {
         $deadzone = 'off'
     }
+    $hostMenu = 'on'
+    if ($env:SUNSHINE_PLUGIN_OPT_HOST_MENU -eq 'false' -or $gamepad -eq 'off') {
+        $hostMenu = 'off'
+    }
     $arguments = @(
         '--preset', 'live',
         '--dns-upstream', $upstream,
         '--http-ports', "$StadiacastPort",
         '--gamepad', $gamepad,
         '--gamepad-deadzone', $deadzone,
+        '--host-menu', $hostMenu,
         '--log-dir', "`"$runDir`""
     )
     $audio = @(Get-AudioArguments)

@@ -70,6 +70,13 @@
       "default": true
     },
     {
+      "id": "host_menu",
+      "type": "boolean",
+      "label": "Assistant button opens Moonlight's menu",
+      "description": "The Assistant button opens the overlay menu of the Moonlight client streaming from this PC, and the controller works the menu while it's open (the game doesn't see it then). Press Assistant again, or B, to close it. Needs a Moonlight client that supports it, from this fork.",
+      "default": true
+    },
+    {
       "id": "stop_windows_time",
       "type": "boolean",
       "label": "Pause Windows Time while running",
