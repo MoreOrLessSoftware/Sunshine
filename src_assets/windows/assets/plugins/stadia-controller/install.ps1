@@ -1,4 +1,5 @@
-# Downloads the Stadiacast receiver and lets it through Windows Firewall.
+# Downloads the Stadiacast receiver and lets it through Windows Firewall, and ffmpeg for headset audio when
+# "Download ffmpeg for headset audio" is on.
 # https://github.com/MoreOrLessSoftware/stadiacast
 #
 # To install a local build instead of the release, put the release zip (or any zip holding stadiacast.exe) in
@@ -8,9 +9,9 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 . (Join-Path $PSScriptRoot 'common.ps1')
 
-$version = '1.3.0'
+$version = '1.4.0'
 $url = "https://github.com/MoreOrLessSoftware/stadiacast/releases/download/v$version/stadiacast-$version-windows-x86_64.zip"
-$sha256 = '03cc71021e4251aa08dddce3f181c57ff34cb9bf811235ed113a2e727320c7f6'
+$sha256 = 'f839e1469e291de5d201e4d7df418991b024350def2fe32c53937a446853797f'
 
 $zip = Join-Path $DataDir 'stadiacast.zip'
 $local = Join-Path $DataDir 'stadiacast-local.zip'
@@ -51,6 +52,23 @@ Copy-Item $exe.FullName $StadiacastExe -Force
 Remove-Item $extract -Recurse -Force
 $installed = (& $StadiacastExe --version 2>&1 | Out-String).Trim()
 Write-Output "Installed $installed to $StadiacastExe"
+
+# The apply script only runs when the option changes on an installed plugin, so a reinstall follows it too. A failed
+# download doesn't fail the install: the controller works without headset audio.
+if ($env:SUNSHINE_PLUGIN_OPT_INSTALL_FFMPEG -eq 'true') {
+    try {
+        Install-Ffmpeg
+    }
+    catch {
+        Write-Output "Warning: couldn't download ffmpeg, so headset audio won't play: $($_.Exception.Message)"
+    }
+}
+else {
+    Remove-Ffmpeg
+}
+if (-not (Update-FfmpegPath)) {
+    Write-Output "Note: $FfmpegMissing"
+}
 
 # Sunshine starts the receiver without a desktop, where Windows cannot ask whether to let it through the
 # firewall, so allow it here. The controller reaches it on TCP 443, UDP 53 and 123, and UDP 40000 and up.

@@ -43,6 +43,7 @@
     .dot.warn { background: var(--warn); }
     .dot.bad { background: var(--bad); }
     .detail { color: var(--muted); }
+    .audio { margin: 0 0 4px 18px; }
     .tabs { display: flex; gap: 6px; margin: 4px 0; }
     .tabs button {
       border: 1px solid var(--line); background: var(--bg); color: var(--fg);
@@ -73,6 +74,7 @@
 </head>
 <body>
   <div class="status"><span class="dot" id="dot"></span><strong id="headline">Connecting to Sunshine...</strong><span class="detail" id="detail"></span></div>
+  <div class="audio detail" id="audio"></div>
   <div class="tabs" id="tabs" hidden></div>
 
   <!--
@@ -304,6 +306,52 @@
       setStatus(level, headline, parts.join(' · '));
     }
 
+    // Headset audio comes from /_status, which the event stream doesn't carry; polled while the receiver runs.
+    let status = null;
+    function describeAudio(label) {
+      const c = status && status.controllers && status.controllers[label];
+      if (!c) {
+        return '';
+      }
+      const playback = c.playback || {};
+      const wanted = status.audio_source || '';
+      if (playback.playing) {
+        const stats = playback.stats || {};
+        const parts = [`Headset audio: playing ${playback.source || wanted || 'audio'}`];
+        if (stats.since_last_frame !== null && stats.since_last_frame !== undefined && stats.since_last_frame > 1) {
+          parts.push(`no sound sent for ${Math.round(stats.since_last_frame)} s`);
+        } else if (stats.kbps) {
+          parts.push(`${stats.kbps} kbit/s`);
+        }
+        if (stats.level) {
+          parts.push(`level ${Math.round(stats.level * 100)}%`);
+        }
+        if (!c.headset) {
+          parts.push('no headset plugged in');
+        }
+        return parts.join(' · ');
+      }
+      if (wanted) {
+        return `Headset audio: on (${wanted}) but not playing yet`;
+      }
+      return 'Headset audio: off';
+    }
+
+    async function pollStatus() {
+      if (!latest) {
+        status = null;
+      } else {
+        try {
+          const response = await fetch(proxy('/_status', false), {cache: 'no-store'});
+          status = response.ok ? await response.json() : null;
+        } catch (e) {
+          status = null;
+        }
+      }
+      $('audio').textContent = selected ? describeAudio(selected) : '';
+    }
+    window.setInterval(pollStatus, 2000);
+
     let latest = null;
     function render() {
       const doc = latest;
@@ -314,12 +362,14 @@
       showTabs(labels);
       if (!selected) {
         setStatus('warn', 'Waiting for the controller.', 'Wake it with a short press of the Stadia button.');
+        $('audio').textContent = '';
         $('pad').classList.add('idle');
         showInput(null);
         return;
       }
       const c = doc.controllers[selected];
       describe(selected, c, doc);
+      $('audio').textContent = describeAudio(selected);
       $('pad').classList.toggle('idle', !c.input);
       showInput(c.input);
     }
@@ -347,6 +397,7 @@
     async function explainFailure() {
       source = null;
       latest = null;
+      $('audio').textContent = '';
       showTabs([]);
       showInput(null);
       $('pad').classList.add('idle');

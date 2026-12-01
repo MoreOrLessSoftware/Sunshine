@@ -15,6 +15,15 @@ $PidFile = Join-Path $DataDir 'receiver.pid'
 $TimeServiceFile = Join-Path $DataDir 'w32time-was-running'
 $FirewallRule = 'Sunshine Stadia Controller (Stadiacast)'
 
+# The ffmpeg the "Download ffmpeg for headset audio" option installs: Gyan's essentials build, which has libopus
+$FfmpegVersion = '9.1'
+$FfmpegUrl = "https://github.com/GyanD/codexffmpeg/releases/download/$FfmpegVersion/ffmpeg-$FfmpegVersion-essentials_build.zip"
+$FfmpegSha256 = 'B9BBBB3ACECE000CBEEC994F856649354E52C773807841E78908374B24D658FD'
+$FfmpegExe = Join-Path $BinDir 'ffmpeg.exe'
+$FfmpegVersionFile = Join-Path $DataDir 'ffmpeg.version'  # the checksum of the zip $FfmpegExe came from
+$FfmpegPathFile = Join-Path $DataDir 'ffmpeg.path'  # the ffmpeg.exe the receiver uses, so streams skip the search
+$AudioMenuFile = Join-Path $DataDir 'audio-menu.json'  # the headset audio command's state, label and icon
+
 function Test-ReceiverListening {
     <# Whether anything listens on the receiver's port. Calling a closed local port takes the full request timeout. #>
     $listeners = [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()
@@ -75,18 +84,135 @@ function Find-Ffmpeg {
     return $null
 }
 
-function Get-AudioArguments {
-    <# The receiver arguments for the headset audio option, after putting ffmpeg on PATH for it. #>
+$FfmpegMissing = 'Headset audio needs ffmpeg with libopus, which was not found. Turn on "Download ffmpeg for headset audio", or install it with "winget install Gyan.FFmpeg".'
+
+function Install-Ffmpeg {
+    <# Download the pinned ffmpeg build to the bin folder, unless it's there already. Only ffmpeg.exe is kept. #>
+    if ((Test-Path $FfmpegExe) -and (Test-Path $FfmpegVersionFile) -and
+        ((Get-Content $FfmpegVersionFile -Raw).Trim() -eq $FfmpegSha256)) {
+        Write-Output "ffmpeg $FfmpegVersion is already in $FfmpegExe"
+        return
+    }
+    $zip = Join-Path $DataDir 'ffmpeg.zip'
+    $temp = "$FfmpegExe.new"
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        Write-Output "Downloading $FfmpegUrl"
+        $ProgressPreference = 'SilentlyContinue'  # the progress bar slows the download down a lot
+        Invoke-WebRequest -Uri $FfmpegUrl -OutFile $zip -UseBasicParsing
+        $actual = (Get-FileHash -Path $zip -Algorithm SHA256).Hash
+        if ($actual -ne $FfmpegSha256) {
+            throw "Checksum mismatch for the ffmpeg download: expected $FfmpegSha256, got $actual"
+        }
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+        try {
+            $entry = $archive.Entries | Where-Object { $_.FullName -like '*/bin/ffmpeg.exe' } | Select-Object -First 1
+            if (-not $entry) {
+                throw 'The ffmpeg archive does not contain bin/ffmpeg.exe'
+            }
+            New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $temp, $true)
+        }
+        finally {
+            $archive.Dispose()
+        }
+        Move-Item $temp $FfmpegExe -Force
+        Set-Content -Path $FfmpegVersionFile -Value $FfmpegSha256
+        Write-Output "Installed ffmpeg $FfmpegVersion to $FfmpegExe"
+    }
+    finally {
+        Remove-Item $zip, $temp -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Remove-Ffmpeg {
+    <# Delete the ffmpeg Install-Ffmpeg downloaded. One installed some other way stays. #>
+    if (Test-Path $FfmpegExe) {
+        try {
+            Remove-Item $FfmpegExe -Force
+        }
+        catch {
+            throw "Couldn't delete $FfmpegExe, which is probably playing headset audio. Try again once the stream has ended."
+        }
+        Write-Output "Deleted the downloaded ffmpeg ($FfmpegExe)"
+    }
+    Remove-Item $FfmpegVersionFile -Force -ErrorAction SilentlyContinue
+}
+
+function Update-FfmpegPath {
+    <# Choose the ffmpeg the receiver uses, the downloaded one first, and remember it. Returns it, or $null. #>
+    $ffmpeg = if (Test-Path $FfmpegExe) { $FfmpegExe } else { Find-Ffmpeg }
+    if ($ffmpeg) {
+        Set-Content -Path $FfmpegPathFile -Value $ffmpeg
+    }
+    else {
+        Remove-Item $FfmpegPathFile -Force -ErrorAction SilentlyContinue
+    }
+    return $ffmpeg
+}
+
+function Get-Ffmpeg {
+    <# The ffmpeg the receiver uses, or $null: the one remembered while it's still there, else a new search. #>
+    if (Test-Path $FfmpegPathFile) {
+        $remembered = (Get-Content $FfmpegPathFile -Raw).Trim()
+        if ($remembered -and (Test-Path -LiteralPath $remembered -PathType Leaf)) {
+            return $remembered
+        }
+    }
+    return Update-FfmpegPath
+}
+
+function Get-AudioSource {
+    <# The receiver's --audio-source for the headset audio option, or '' for off. #>
     $source = "$env:SUNSHINE_PLUGIN_OPT_AUDIO"
-    if (-not $source -or $source -eq 'off') {
+    if ($source -eq 'off') {
+        return ''
+    }
+    return $source
+}
+
+function Set-AudioMenu([bool]$On) {
+    <# Show the headset audio command in clients' menus as on or off. #>
+    $menu = if ($On) {
+        [ordered]@{ on = $true; label = 'Headset audio: on'; icon = 'material:headset' }
+    }
+    else {
+        [ordered]@{ on = $false; label = 'Headset audio: off'; icon = 'material:headset_off' }
+    }
+    [IO.File]::WriteAllText($AudioMenuFile, ($menu | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding $false))
+}
+
+function Test-AudioMenuOn {
+    <# Whether the headset audio command shows the audio as on. #>
+    if (-not (Test-Path $AudioMenuFile)) {
+        return $false
+    }
+    try {
+        return [bool](Get-Content $AudioMenuFile -Raw | ConvertFrom-Json).on
+    }
+    catch {
+        return $false
+    }
+}
+
+function Get-AudioArguments {
+    <#
+    The receiver arguments for the headset audio option. ffmpeg goes on the receiver's PATH whenever there is one,
+    even with the option off, since the headset audio command can switch the audio on during a stream.
+    #>
+    $ffmpeg = Get-Ffmpeg
+    if ($ffmpeg) {
+        $env:Path = (Split-Path $ffmpeg) + ';' + $env:Path  # the receiver inherits it
+    }
+    $source = Get-AudioSource
+    if (-not $source) {
         return @()
     }
-    $ffmpeg = Find-Ffmpeg
     if (-not $ffmpeg) {
-        Write-Warning 'Headset audio needs ffmpeg with libopus, which was not found, so the receiver starts without it. Install it with "winget install Gyan.FFmpeg", then start the receiver again.'
+        Write-Warning "$FfmpegMissing The receiver starts without it."
         return @()
     }
-    $env:Path = (Split-Path $ffmpeg) + ';' + $env:Path  # the receiver inherits it
     return @('--audio-source', $source)
 }
 
@@ -213,6 +339,7 @@ function Start-Receiver {
     )
     $audio = @(Get-AudioArguments)
     $arguments += $audio
+    Set-AudioMenu ($audio.Count -gt 0)
     $audioText = if ($audio.Count) { "headset audio $($audio[1])" } else { 'no headset audio' }
 
     Suspend-WindowsTime
@@ -230,7 +357,7 @@ function Start-Receiver {
     $deadline = (Get-Date).AddSeconds(20)
     while ((Get-Date) -lt $deadline) {
         if ($process.HasExited) {
-            Remove-Item $PidFile -Force -ErrorAction SilentlyContinue
+            Remove-Item $PidFile, $AudioMenuFile -Force -ErrorAction SilentlyContinue
             Resume-WindowsTime
             $reason = (Get-Content $err -ErrorAction SilentlyContinue | Where-Object { $_ }) -join ' '
             if (-not $reason) {
@@ -268,6 +395,6 @@ function Stop-Receiver {
     elseif (-not (Get-ReceiverStatus)) {
         Write-Output 'The receiver is not running'
     }
-    Remove-Item $PidFile -Force -ErrorAction SilentlyContinue
+    Remove-Item $PidFile, $AudioMenuFile -Force -ErrorAction SilentlyContinue
     Resume-WindowsTime
 }
