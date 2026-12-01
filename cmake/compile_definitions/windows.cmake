@@ -74,6 +74,7 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/windows/misc.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/misc.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/input.cpp"
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/remote_menu_pipe.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/xgpad.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/xgpad.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/xgpad_report.h"

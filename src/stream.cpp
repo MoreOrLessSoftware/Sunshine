@@ -33,6 +33,7 @@ extern "C" {
 #include "platform/common.h"
 #include "process.h"
 #include "pyrowave_records.h"
+#include "remote_menu.h"
 #include "session_trace.h"
 #include "stream.h"
 #include "sync.h"
@@ -59,6 +60,8 @@ constexpr int IDX_SET_ADAPTIVE_TRIGGERS = 15;  ///< Control-stream message index
 constexpr int IDX_SET_PLAYER_LEDS = 16;  ///< Control-stream message index for set player indicator LEDs.
 constexpr int IDX_LTR_FRAME_ACK = 17;  ///< Control-stream message index for a long-term reference frame the client received.
 constexpr int IDX_SET_MIC_LED = 18;  ///< Control-stream message index for set microphone mute LED.
+constexpr int IDX_REMOTE_OVERLAY_MENU = 19;  ///< Control-stream message index for a host gamepad working the client's overlay menu.
+constexpr int IDX_OVERLAY_MENU_STATE = 20;  ///< Control-stream message index for the client's overlay menu opening or closing.
 
 static const short packetTypes[] = {
   0x0305,  // Start A
@@ -80,6 +83,8 @@ static const short packetTypes[] = {
   0x5504,  // Set player indicator LEDs (Sunshine protocol extension)
   0x0350,  // LTR frame ACK (Sunshine protocol extension)
   0x5505,  // Set microphone mute LED (fork protocol extension)
+  0x5506,  // Remote overlay menu (fork protocol extension)
+  0x5507,  // Overlay menu state (fork protocol extension)
 };
 
 namespace asio = boost::asio;
@@ -309,6 +314,18 @@ namespace stream {
 
     std::uint16_t id;  ///< Controller identifier associated with this message.
     std::uint8_t state;  ///< 0 = off, 1 = on, 2 = pulsing.
+  };
+
+  /**
+   * @brief Control payload for a host gamepad working the client's overlay menu (fork extension).
+   */
+  struct control_remote_overlay_menu_t {
+    control_header_v2 header;  ///< Control message header preceding this payload.
+
+    std::uint8_t action;  ///< A remote_menu::action_e.
+    boost::endian::little_uint32_at buttons;  ///< The gamepad's buttons as Moonlight button flags.
+    boost::endian::little_int16_at left_stick_x;  ///< The left stick's X axis, right positive.
+    boost::endian::little_int16_at left_stick_y;  ///< The left stick's Y axis, up positive.
   };
 
   /**
@@ -629,6 +646,7 @@ namespace stream {
 
       platf::feedback_queue_t feedback_queue;  ///< Queue of controller feedback awaiting control-channel delivery.
       safe::mail_raw_t::event_t<video::hdr_info_t> hdr_queue;  ///< Queue of HDR metadata awaiting control-channel delivery.
+      remote_menu::queue_t remote_menu_queue;  ///< Overlay menu messages from host gamepads awaiting control-channel delivery.
     } control;  ///< Runtime state for the encrypted GameStream control channel.
 
     std::uint32_t launch_session_id;  ///< RTSP launch-session ID associated with this stream.
@@ -1256,6 +1274,42 @@ namespace stream {
   }
 
   /**
+   * @brief Send a host gamepad's overlay menu message to the connected client.
+   *
+   * @param session Active streaming session for the request.
+   * @param message The message.
+   * @return 0 when the control message is queued; nonzero when it couldn't be sent.
+   */
+  int send_remote_overlay_menu(session_t *session, const remote_menu::message_t &message) {
+    if (!session->control.peer) {
+      return -1;
+    }
+
+    control_remote_overlay_menu_t plaintext {};
+    plaintext.header.type = packetTypes[IDX_REMOTE_OVERLAY_MENU];
+    plaintext.header.payloadLength = sizeof(plaintext) - sizeof(control_header_v2);
+
+    plaintext.action = static_cast<std::uint8_t>(message.action);
+    plaintext.buttons = message.buttons;
+    plaintext.left_stick_x = message.left_stick_x;
+    plaintext.left_stick_y = message.left_stick_y;
+
+    std::array<std::uint8_t, sizeof(control_encrypted_t) + crypto::cipher::round_to_pkcs7_padded(sizeof(plaintext)) + crypto::cipher::tag_size>
+      encrypted_payload;
+
+    auto payload = encode_control(session, util::view(plaintext), encrypted_payload);
+    if (session->broadcast_ref->control_server.send(payload, session->control.peer)) {
+      TUPLE_2D(port, addr, platf::from_sockaddr_ex((sockaddr *) &session->control.peer->address.address));
+      BOOST_LOG(warning) << "Couldn't send overlay menu input to ["sv << addr << ':' << port << ']';
+
+      return -1;
+    }
+
+    BOOST_LOG(verbose) << "Remote overlay menu: action "sv << static_cast<int>(plaintext.action) << " :: buttons "sv << util::hex(message.buttons).to_string_view();
+    return 0;
+  }
+
+  /**
    * @brief Send the selected HDR mode to the connected client over the control channel.
    *
    * @param session Active streaming or pairing session for the request.
@@ -1342,6 +1396,17 @@ namespace stream {
         << "lastFrame [" << lastFrame << ']';
 
       session->video.invalidate_ref_frames_events->raise(std::make_pair(firstFrame, lastFrame));
+    });
+
+    server->map(packetTypes[IDX_OVERLAY_MENU_STATE], [](session_t *session, const std::string_view &payload) {
+      if (payload.empty()) {
+        BOOST_LOG(warning) << "Overlay menu state too short"sv;
+        return;
+      }
+
+      const bool open = payload[0] != 0;
+      BOOST_LOG(debug) << "type [IDX_OVERLAY_MENU_STATE] "sv << (open ? "open"sv : "closed"sv);
+      remote_menu::set_menu_open(session, open);
     });
 
     server->map(packetTypes[IDX_LTR_FRAME_ACK], [&](session_t *session, const std::string_view &payload) {
@@ -1514,6 +1579,13 @@ namespace stream {
               auto hdr_info = hdr_queue->pop();
 
               send_hdr_mode(session, std::move(hdr_info));
+            }
+
+            auto &remote_menu_queue = session->control.remote_menu_queue;
+            while (session->control.peer && remote_menu_queue->peek()) {
+              auto message = remote_menu_queue->pop();
+
+              send_remote_overlay_menu(session, *message);
             }
           }
 
@@ -2696,6 +2768,9 @@ namespace stream {
       }
 
       session.shutdown_event->raise(true);
+
+      // Host gamepads stop working its menu as soon as it stops
+      remote_menu::session_ended(&session);
     }
 
     /**
@@ -2722,6 +2797,7 @@ namespace stream {
       session.audioThread.join();
       BOOST_LOG(debug) << "Waiting for control to end..."sv;
       session.controlEnd.view();
+      remote_menu::session_ended(&session);
       // Reset input on session stop to avoid stuck repeated keys
       BOOST_LOG(debug) << "Resetting Input..."sv;
       input::reset(session.input);
@@ -2793,6 +2869,11 @@ namespace stream {
 
       session.state.store(state_e::RUNNING, std::memory_order_relaxed);
 
+      // Host gamepads work this client's overlay menu, when it takes that input
+      if (session.config.mlFeatureFlags & ML_FF_REMOTE_OVERLAY_MENU) {
+        remote_menu::session_started(&session, session.control.remote_menu_queue);
+      }
+
       // If this is the first session, invoke the platform callbacks
       if (++running_sessions == 1) {
         platf::streaming_will_start();
@@ -2827,6 +2908,7 @@ namespace stream {
       session->control.connect_data = launch_session.control_connect_data;
       session->control.feedback_queue = mail->queue<platf::gamepad_feedback_msg_t>(mail::gamepad_feedback);
       session->control.hdr_queue = mail->event<video::hdr_info_t>(mail::hdr);
+      session->control.remote_menu_queue = std::make_shared<safe::queue_t<remote_menu::message_t>>(32);
       session->control.legacy_input_enc_iv = launch_session.iv;
       session->control.cipher = crypto::cipher::gcm_t {
         launch_session.gcm_key,

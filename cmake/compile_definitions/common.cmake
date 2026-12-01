@@ -181,6 +181,8 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/video_bitrate.h"
         "${CMAKE_SOURCE_DIR}/src/video_level.h"
         "${CMAKE_SOURCE_DIR}/src/frame_trace.h"
+        "${CMAKE_SOURCE_DIR}/src/remote_menu.cpp"
+        "${CMAKE_SOURCE_DIR}/src/remote_menu.h"
         "${CMAKE_SOURCE_DIR}/src/session_summary.cpp"
         "${CMAKE_SOURCE_DIR}/src/session_summary.h"
         "${CMAKE_SOURCE_DIR}/src/session_trace.cpp"

@@ -40,6 +40,7 @@
 #include "nvhttp.h"
 #include "plugins.h"
 #include "process.h"
+#include "remote_menu.h"
 #include "rtsp.h"
 #include "session_trace.h"
 #include "system_tray.h"
@@ -534,6 +535,11 @@ int main(int argc, char *argv[]) {
   std::jthread httpThread {nvhttp::start};
   std::jthread configThread {confighttp::start};
   std::jthread rtspThread {rtsp_stream::start};
+
+#ifdef _WIN32
+  // Gamepads on this PC (like a Stadia Controller's receiver) can work a client's overlay menu
+  auto remote_menu_pipe = remote_menu::start_pipe_server();
+#endif
 
 #ifdef _WIN32
   // If we're using the default port and GameStream is enabled, warn the user
