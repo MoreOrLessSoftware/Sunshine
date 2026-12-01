@@ -2110,7 +2110,20 @@ namespace {
             boost::asio::ip::tcp::socket socket {acceptor.get_executor()};
             acceptor.accept(socket);
             boost::asio::streambuf buffer;
-            boost::asio::read_until(socket, buffer, "\r\n\r\n");
+            const auto head_size = boost::asio::read_until(socket, buffer, "\r\n\r\n");
+            std::string request {boost::asio::buffers_begin(buffer.data()), boost::asio::buffers_end(buffer.data())};
+            if (std::smatch length; std::regex_search(request, length, std::regex {"Content-Length: *([0-9]+)", std::regex::icase})) {
+              const auto wanted = head_size + std::stoul(length[1].str());
+              if (request.size() < wanted) {
+                std::string rest(wanted - request.size(), '\0');
+                boost::asio::read(socket, boost::asio::buffer(rest));
+                request += rest;
+              }
+            }
+            {
+              std::scoped_lock lock {mutex};
+              requests.push_back(std::move(request));
+            }
             if (reply.empty()) {
               while (!stop.stop_requested() && !closed) {
                 std::this_thread::sleep_for(10ms);
@@ -2129,10 +2142,22 @@ namespace {
       closed = true;
     }
 
+    /**
+     * @brief The requests received so far, each with its headers and body.
+     *
+     * @return One raw request each.
+     */
+    std::vector<std::string> received() {
+      std::scoped_lock lock {mutex};
+      return requests;
+    }
+
     boost::asio::io_context io;  ///< Context of the acceptor.
     boost::asio::ip::tcp::acceptor acceptor;  ///< Listening socket.
     int port;  ///< Port the service listens on.
     std::atomic_bool closed = false;  ///< Set to stop waiting on an unanswered request.
+    std::mutex mutex;  ///< Guards `requests`.
+    std::vector<std::string> requests;  ///< Requests received, raw.
     std::jthread server;  ///< Answers the requests.
   };
 
@@ -2225,6 +2250,69 @@ TEST_F(PluginsTest, PortStatusCommandsShowTheServicesLabelInClientMenus) {
   commands = plugins::offered_client_commands({}).at(0).grouped;
   client_commands::apply_action_status(commands, context);
   EXPECT_TRUE(commands.empty());  // no controller connected
+}
+
+TEST_F(PluginsTest, PortPostSendsTheBodyAndReportsWhatTheServiceRefuses) {
+  reply_server_t service {{
+    json_reply(R"({"volume": 0.8})"),
+    "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: 26\r\nConnection: close\r\n\r\n{\"error\": \"no such level\"}",
+    "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+  }};
+  write_panel_plugin(builtin_dir, "p", service.port);
+  plugins::load(paths());
+
+  auto result = plugins::port_post({"p", "/_audio", R"({"do": "level", "step": 0.1})"});
+  EXPECT_TRUE(result.ok) << result.message;
+  const auto requests = service.received();
+  ASSERT_EQ(requests.size(), 1);
+  EXPECT_TRUE(requests[0].starts_with("POST /_audio HTTP/1.1")) << requests[0];
+  EXPECT_TRUE(requests[0].contains("Content-Type: application/json")) << requests[0];
+  EXPECT_TRUE(requests[0].ends_with(R"({"do": "level", "step": 0.1})")) << requests[0];
+
+  result = plugins::port_post({"p", "/_audio", "{}"});
+  EXPECT_FALSE(result.ok);
+  EXPECT_EQ(result.message, "no such level");
+  result = plugins::port_post({"p", "/_audio", "{}"});
+  EXPECT_FALSE(result.ok);
+  EXPECT_EQ(result.message, "HTTP 500");
+
+  result = plugins::port_post({"p", "/_audio"});
+  EXPECT_FALSE(result.ok);
+  EXPECT_TRUE(result.message.contains("needs a plugin ID, a path and a body")) << result.message;
+  result = plugins::port_post({"missing", "/_audio", "{}"});
+  EXPECT_FALSE(result.ok);
+  EXPECT_EQ(result.message, "The plugin's service isn't running");
+}
+
+TEST_F(PluginsTest, PortPostCommandsStepAndShowTheStateTheyChange) {
+  reply_server_t service {{
+    json_reply(R"({"label": "Volume 70% → 80%", "icon": "material:volume_up"})"),
+    json_reply(R"({"volume": 0.8})"),
+  }};
+  const auto dir = write_panel_plugin(builtin_dir, "p", service.port);
+  auto manifest = manifest_with_panel("p", service.port);
+  const std::vector<std::string> up_args {"p", "/_audio", R"({"do":"level","step":0.1})", "/_volume?dir=up"};
+  manifest["client_commands"] = json::array({
+    {{"id", "up"}, {"label", "Volume up"}, {"action", plugins::PORT_POST_ACTION}, {"args", up_args}, {"close_menu", false}},
+    {{"id", "plain"}, {"label", "Plain"}, {"action", plugins::PORT_POST_ACTION}, {"args", {"p", "/_audio", "{}"}}},
+  });
+  write_text(dir / "plugin.json", manifest.dump(2));
+  write_text(state_file, R"({"plugins":{"p":{"installed":true,"active":true}}})");
+  plugins::load(paths());
+  ASSERT_TRUE(client_commands::has_action(std::string {plugins::PORT_POST_ACTION}));
+
+  // Only the command with a status path asks the service how to show it
+  auto commands = plugins::offered_client_commands({}).at(0).grouped;
+  client_commands::apply_action_status(commands, client_commands::run_context_t {});
+  ASSERT_EQ(commands.size(), 2);
+  EXPECT_EQ(commands[0].label, "Volume 70% → 80%");
+  EXPECT_EQ(commands[0].icon, "material:volume_up");
+  EXPECT_EQ(commands[1].label, "Plain");
+  ASSERT_EQ(service.received().size(), 1);
+  EXPECT_TRUE(service.received()[0].starts_with("GET /_volume?dir=up HTTP/1.1"));
+
+  EXPECT_TRUE(plugins::port_post(up_args).ok);
+  EXPECT_TRUE(service.received().at(1).ends_with(R"({"do":"level","step":0.1})"));
 }
 
 namespace {

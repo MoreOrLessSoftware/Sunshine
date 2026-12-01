@@ -294,7 +294,7 @@ plugin (or its `menu_label`); a command with `"top_level": true` is shown with t
 | `label`      | No       | The button's text. Defaults to `id`.                                                               |
 | `icon`       | No       | The button's icon, such as `material:pause_circle`.                                                |
 | `script`     | One of   | A `.ps1` file directly inside the plugin folder, run with the [script environment](#script-environment) in the plugin folder, without a console window, and left running. |
-| `action`     | One of   | Reserved for plugins that come with Sunshine: an action Sunshine itself runs, such as the xgpad plugin's switch between Xbox and DualSense controllers, or `plugin.port_status` (see below). Imported plugins can't use it. |
+| `action`     | One of   | Reserved for plugins that come with Sunshine: an action Sunshine itself runs, such as the xgpad plugin's switch between Xbox and DualSense controllers, or `plugin.port_status` and `plugin.port_post` (see below). Imported plugins can't use it. |
 | `args`       | No       | Arguments passed to `script` or `action`.                                                          |
 | `steps`      | One of   | Key chords to type instead of running a script: an array of chords, each an array of Windows virtual-key codes, such as `[[162, 160, 27]]` for Ctrl+Shift+Esc. Each chord's keys are pressed in order, 50 ms apart, then released in reverse; the next chord starts 100 ms later. |
 | `elevated`   | No       | Whether `script` runs as administrator. Defaults to the plugin's `elevated`.                       |
@@ -310,6 +310,13 @@ action and `"args": ["<plugin id>", "<path>"]`. Each time a client opens its men
 plugin's panel `port` and applies the `label`, `icon` and `hidden` of the JSON object it answers with; when nothing
 answers within half a second, the command shows as the manifest defines it. Running the command does nothing, so with
 `"close_menu": false` it refreshes what it shows. The Stadia Controller plugin shows the controllers' battery this way.
+
+A bundled plugin can also change its service's state from a command with the `plugin.port_post` action and
+`"args": ["<plugin id>", "<path>", "<JSON body>", "<status path>"]`. Running the command POSTs the body to the path on
+the plugin's panel `port`; an answer outside 2xx fails the command, with the service's `error` when it answers with
+`{"error": "..."}`. The optional status path shows the command's label and icon as for `plugin.port_status`, so with
+`"close_menu": false` the command shows its new state as soon as it has run. The Stadia Controller plugin's
+*Volume up* and *Volume down* work this way.
 
 ## Panels
 A panel is an HTML page from the plugin folder that the web UI shows in a frame on the plugin's card, for example a

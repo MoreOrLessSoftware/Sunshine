@@ -990,6 +990,35 @@ namespace plugins {
   client_commands::action_display_t port_status(const std::vector<std::string> &args);
 
   /**
+   * @brief POST a JSON body to a plugin's panel port, like `proxy_get()` but for a plugin's own client commands.
+   *
+   * @param id Plugin ID.
+   * @param path Path and query to post to.
+   * @param body JSON body.
+   * @param out Receives the response.
+   * @param error Receives the reason when the request is rejected or fails.
+   * @return As for `proxy_get()`.
+   */
+  result_e proxy_post(const std::string &id, const std::string &path, const std::string &body, proxy_response_t &out, std::string &error);
+
+  /**
+   * @brief Name of the client command action that posts to a plugin's local service.
+   *
+   * Its arguments are a plugin ID, a path on that plugin's panel port, a JSON body, and optionally a path to show
+   * the command's label and icon from, as `PORT_STATUS_ACTION` does. Running the command POSTs the body; a
+   * response outside 2xx fails the command with the service's `error`, when it gives one.
+   */
+  inline constexpr std::string_view PORT_POST_ACTION = "plugin.port_post";
+
+  /**
+   * @brief Run a `PORT_POST_ACTION` command.
+   *
+   * @param args The plugin ID, the path, the JSON body and optionally the status path.
+   * @return Success, or why the service didn't take the request.
+   */
+  client_commands::action_result_t port_post(const std::vector<std::string> &args);
+
+  /**
    * @brief Receives the status and content type of a streamed panel response, before any of its body.
    */
   using proxy_head_t = std::function<void(int status, const std::string &content_type)>;

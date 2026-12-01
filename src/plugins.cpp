@@ -1845,6 +1845,16 @@ namespace plugins {
         return port_status(args);
       }
     );
+    client_commands::register_action(
+      std::string {PORT_POST_ACTION},
+      [](const client_commands::run_context_t &, const std::vector<std::string> &args) {
+        return port_post(args);
+      },
+      [](const client_commands::run_context_t &, const std::vector<std::string> &args) {
+        // The optional fourth argument is a path to show the command's state from, as for PORT_STATUS_ACTION
+        return args.size() == 4 ? port_status({args[0], args[3]}) : client_commands::action_display_t {};
+      }
+    );
 
     auto &reg = registry();
     std::scoped_lock lock {reg.mutex};
@@ -3971,37 +3981,89 @@ namespace plugins {
     proxy_streams_stopping = true;
   }
 
-  result_e proxy_get(const std::string &id, const std::string &path, proxy_response_t &out, std::string &error, long timeout_ms) {
-    int port = 0;
-    if (const auto result = resolve_proxy(id, path, port, error); result != result_e::ok) {
-      return result;
-    }
-    auto curl = local_request(std::format("http://127.0.0.1:{}{}", port, path));
-    if (!curl) {
-      error = "could not start the request";
-      return result_e::unavailable;
-    }
-
-    constexpr std::size_t max_body = 4 * 1024 * 1024;
-    out = {};
-    const auto write = +[](char *data, std::size_t size, std::size_t count, void *user) -> std::size_t {
-      auto *body = static_cast<std::string *>(user);
-      if (body->size() + size * count > max_body) {
-        return 0;  // aborts the transfer
+  namespace {
+    /**
+     * @brief Send one request to a plugin's panel port and collect the whole response.
+     *
+     * @param id Plugin ID.
+     * @param path Path and query to request.
+     * @param post_body JSON body to POST, or null for a GET.
+     * @param out Receives the response.
+     * @param error Receives the reason when the request is rejected or fails.
+     * @param timeout_ms How long the whole request may take, in milliseconds.
+     * @return As for `proxy_get()`.
+     */
+    result_e local_transfer(const std::string &id, const std::string &path, const std::string *post_body, proxy_response_t &out, std::string &error, long timeout_ms) {
+      int port = 0;
+      if (const auto result = resolve_proxy(id, path, port, error); result != result_e::ok) {
+        return result;
       }
-      body->append(data, size * count);
-      return size * count;
-    };
-    curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT_MS, timeout_ms);
-    curl_easy_setopt(curl.get(), CURLOPT_WRITEFUNCTION, write);
-    curl_easy_setopt(curl.get(), CURLOPT_WRITEDATA, &out.body);
+      auto curl = local_request(std::format("http://127.0.0.1:{}{}", port, path));
+      if (!curl) {
+        error = "could not start the request";
+        return result_e::unavailable;
+      }
 
-    if (const auto code = curl_easy_perform(curl.get()); code != CURLE_OK) {
-      error = std::format("nothing answered on local port {}: {}", port, curl_easy_strerror(code));
-      return result_e::unavailable;
+      constexpr std::size_t max_body = 4 * 1024 * 1024;
+      out = {};
+      const auto write = +[](char *data, std::size_t size, std::size_t count, void *user) -> std::size_t {
+        auto *body = static_cast<std::string *>(user);
+        if (body->size() + size * count > max_body) {
+          return 0;  // aborts the transfer
+        }
+        body->append(data, size * count);
+        return size * count;
+      };
+      curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT_MS, timeout_ms);
+      curl_easy_setopt(curl.get(), CURLOPT_WRITEFUNCTION, write);
+      curl_easy_setopt(curl.get(), CURLOPT_WRITEDATA, &out.body);
+      std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers {nullptr, &curl_slist_free_all};
+      if (post_body) {
+        headers.reset(curl_slist_append(nullptr, "Content-Type: application/json"));
+        curl_easy_setopt(curl.get(), CURLOPT_HTTPHEADER, headers.get());
+        curl_easy_setopt(curl.get(), CURLOPT_POSTFIELDSIZE, static_cast<long>(post_body->size()));
+        curl_easy_setopt(curl.get(), CURLOPT_POSTFIELDS, post_body->c_str());
+      }
+
+      if (const auto code = curl_easy_perform(curl.get()); code != CURLE_OK) {
+        error = std::format("nothing answered on local port {}: {}", port, curl_easy_strerror(code));
+        return result_e::unavailable;
+      }
+      response_head(curl.get(), out.status, out.content_type);
+      return result_e::ok;
     }
-    response_head(curl.get(), out.status, out.content_type);
-    return result_e::ok;
+  }  // namespace
+
+  result_e proxy_get(const std::string &id, const std::string &path, proxy_response_t &out, std::string &error, long timeout_ms) {
+    return local_transfer(id, path, nullptr, out, error, timeout_ms);
+  }
+
+  result_e proxy_post(const std::string &id, const std::string &path, const std::string &body, proxy_response_t &out, std::string &error) {
+    return local_transfer(id, path, &body, out, error, 3000);
+  }
+
+  client_commands::action_result_t port_post(const std::vector<std::string> &args) {
+    if (args.size() != 3 && args.size() != 4) {
+      return {false, std::format("The {} action needs a plugin ID, a path and a body", PORT_POST_ACTION)};
+    }
+    proxy_response_t response;
+    std::string error;
+    if (proxy_post(args[0], args[1], args[2], response, error) != result_e::ok) {
+      BOOST_LOG(warning) << "Plugin ["sv << args[0] << "] didn't take "sv << args[1] << ": "sv << error;
+      return {false, "The plugin's service isn't running"};
+    }
+    if (response.status < 200 || response.status >= 300) {
+      // The service's own reason when it gives one, as {"error": "..."}
+      const auto reply = json::parse(response.body, nullptr, false);
+      if (reply.is_object() && reply.contains("error") && reply["error"].is_string()) {
+        error = reply["error"].get<std::string>();
+      } else {
+        error = std::format("HTTP {}", response.status);
+      }
+      BOOST_LOG(warning) << "Plugin ["sv << args[0] << "] refused "sv << args[1] << ": "sv << error;
+      return {false, error};
+    }
+    return {};
   }
 
   client_commands::action_display_t port_status(const std::vector<std::string> &args) {
