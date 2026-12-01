@@ -172,6 +172,16 @@ function Get-AudioSource {
     return $source
 }
 
+function Get-HeadsetVolume {
+    <# The headset volume option as the receiver's gain: 100% is 1.0. Out-of-range values are brought within 10-200%. #>
+    $percent = 100.0
+    if (-not [double]::TryParse("$env:SUNSHINE_PLUGIN_OPT_HEADSET_VOLUME", [Globalization.NumberStyles]::Float,
+            [Globalization.CultureInfo]::InvariantCulture, [ref]$percent)) {
+        $percent = 100.0
+    }
+    return [Math]::Round([Math]::Min(200.0, [Math]::Max(10.0, $percent)) / 100.0, 2)
+}
+
 function Set-AudioMenu([bool]$On) {
     <# Show the headset audio command in clients' menus as on or off. #>
     $menu = if ($On) {
@@ -339,6 +349,7 @@ function Start-Receiver {
     )
     $audio = @(Get-AudioArguments)
     $arguments += $audio
+    $arguments += @('--audio-volume', (Get-HeadsetVolume).ToString([Globalization.CultureInfo]::InvariantCulture))
     Set-AudioMenu ($audio.Count -gt 0)
     $audioText = if ($audio.Count) { "headset audio $($audio[1])" } else { 'no headset audio' }
 

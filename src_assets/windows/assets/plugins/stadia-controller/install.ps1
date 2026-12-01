@@ -9,9 +9,9 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 . (Join-Path $PSScriptRoot 'common.ps1')
 
-$version = '1.4.0'
+$version = '1.5.0'
 $url = "https://github.com/MoreOrLessSoftware/stadiacast/releases/download/v$version/stadiacast-$version-windows-x86_64.zip"
-$sha256 = 'f839e1469e291de5d201e4d7df418991b024350def2fe32c53937a446853797f'
+$sha256 = '3c8a25cdd9f88f69c608ce353a237664fd378a239d387040be9a096af6610901'
 
 $zip = Join-Path $DataDir 'stadiacast.zip'
 $local = Join-Path $DataDir 'stadiacast-local.zip'

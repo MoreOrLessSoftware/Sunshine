@@ -1,7 +1,7 @@
 {
   "id": "stadia-controller",
   "name": "Stadia Controller",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "summary": "Turns a Stadia Controller in Wi-Fi mode into a virtual Xbox controller while streaming.",
   "description": "Runs the Stadiacast receiver while a stream is running, so a Stadia Controller in Wi-Fi mode becomes a virtual Xbox controller on this PC. Wake the controller once the stream has started. Uses Stadiacast and the xgpad driver (or ViGEmBus).",
   "author": "Sunshine",
@@ -57,6 +57,22 @@
       "script": "toggle-audio.ps1",
       "status_file": "audio-menu.json",
       "close_menu": false
+    },
+    {
+      "id": "volume_up",
+      "label": "Volume up",
+      "icon": "material:volume_up",
+      "action": "plugin.port_post",
+      "args": ["stadia-controller", "/_audio", "{\"do\": \"level\", \"step\": 0.1}", "/_volume?dir=up"],
+      "close_menu": false
+    },
+    {
+      "id": "volume_down",
+      "label": "Volume down",
+      "icon": "material:volume_down",
+      "action": "plugin.port_post",
+      "args": ["stadia-controller", "/_audio", "{\"do\": \"level\", \"step\": -0.1}", "/_volume?dir=down"],
+      "close_menu": false
     }
   ],
   "panel": {
@@ -88,6 +104,16 @@
         {"value": "off", "label": "Off"},
         {"value": "system", "label": "This PC's sound"}
       ]
+    },
+    {
+      "id": "headset_volume",
+      "type": "number",
+      "label": "Headset volume",
+      "description": "How loud the headset is when a stream starts, in percent of this PC's sound, which it also follows. Volume up and Volume down in Moonlight's menu change it for the rest of the stream. Above 100% boosts quiet sound.",
+      "default": 100,
+      "min": 10,
+      "max": 200,
+      "step": 10
     },
     {
       "id": "install_ffmpeg",

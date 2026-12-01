@@ -323,6 +323,9 @@
         } else if (stats.kbps) {
           parts.push(`${stats.kbps} kbit/s`);
         }
+        if (playback.volume !== undefined && playback.volume !== null) {
+          parts.push(`volume ${Math.round(playback.volume * 100)}%`);
+        }
         if (stats.level) {
           parts.push(`level ${Math.round(stats.level * 100)}%`);
         }
