@@ -2093,6 +2093,142 @@ TEST_F(PluginsTest, ProxyGetRejectsBadRequestsAndReportsAMissingService) {
 
 namespace {
   /**
+   * @brief A local HTTP service that answers each request it accepts with the next reply, until they run out.
+   */
+  class reply_server_t {
+  public:
+    /**
+     * @brief Start answering on an ephemeral loopback port.
+     *
+     * @param replies Raw HTTP responses, one per request; an empty one is a request left unanswered.
+     */
+    explicit reply_server_t(std::vector<std::string> replies):
+        acceptor {io, {boost::asio::ip::make_address("127.0.0.1"), 0}},
+        port {acceptor.local_endpoint().port()},
+        server {[this, replies = std::move(replies)](std::stop_token stop) {
+          for (const auto &reply : replies) {
+            boost::asio::ip::tcp::socket socket {acceptor.get_executor()};
+            acceptor.accept(socket);
+            boost::asio::streambuf buffer;
+            boost::asio::read_until(socket, buffer, "\r\n\r\n");
+            if (reply.empty()) {
+              while (!stop.stop_requested() && !closed) {
+                std::this_thread::sleep_for(10ms);
+              }
+              continue;
+            }
+            boost::asio::write(socket, boost::asio::buffer(reply));
+          }
+        }} {
+    }
+
+    /**
+     * @brief Let a request left unanswered go.
+     */
+    void close() {
+      closed = true;
+    }
+
+    boost::asio::io_context io;  ///< Context of the acceptor.
+    boost::asio::ip::tcp::acceptor acceptor;  ///< Listening socket.
+    int port;  ///< Port the service listens on.
+    std::atomic_bool closed = false;  ///< Set to stop waiting on an unanswered request.
+    std::jthread server;  ///< Answers the requests.
+  };
+
+  /**
+   * @brief An HTTP 200 response carrying a JSON body.
+   *
+   * @param body JSON text.
+   * @return The raw response.
+   */
+  std::string json_reply(const std::string &body) {
+    return std::format("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.size(), body);
+  }
+}  // namespace
+
+TEST_F(PluginsTest, PortStatusShowsWhatThePluginsServiceAnswers) {
+  reply_server_t service {{
+    json_reply(R"({"label": "Battery 80%", "icon": "material:battery_5_bar", "controllers": {"c0": 80}})"),
+    json_reply(R"({"hidden": true})"),
+    json_reply(R"({"label": 5, "icon": null, "hidden": "yes"})"),
+  }};
+  write_panel_plugin(builtin_dir, "p", service.port);
+  plugins::load(paths());
+
+  auto display = plugins::port_status({"p", "/_battery"});
+  EXPECT_FALSE(display.hidden);
+  EXPECT_EQ(display.label, "Battery 80%");
+  EXPECT_EQ(display.icon, "material:battery_5_bar");
+
+  display = plugins::port_status({"p", "/_battery"});
+  EXPECT_TRUE(display.hidden);
+  EXPECT_TRUE(display.label.empty());
+
+  // Fields of the wrong type are ignored
+  display = plugins::port_status({"p", "/_battery"});
+  EXPECT_FALSE(display.hidden);
+  EXPECT_TRUE(display.label.empty());
+  EXPECT_TRUE(display.icon.empty());
+}
+
+TEST_F(PluginsTest, PortStatusChangesNothingWhenTheServiceCantBeRead) {
+  reply_server_t service {{
+    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    json_reply("[1, 2]"),
+    json_reply("not json"),
+    "",  // never answers
+  }};
+  write_panel_plugin(builtin_dir, "p", service.port);
+  plugins::load(paths());
+
+  const auto unchanged = [](const client_commands::action_display_t &display) {
+    return !display.hidden && display.label.empty() && display.icon.empty();
+  };
+  EXPECT_TRUE(unchanged(plugins::port_status({"p"})));
+  EXPECT_TRUE(unchanged(plugins::port_status({"p", "/_battery", "extra"})));
+  EXPECT_TRUE(unchanged(plugins::port_status({"missing", "/_battery"})));
+  EXPECT_TRUE(unchanged(plugins::port_status({"p", "/_battery"})));  // 404
+  EXPECT_TRUE(unchanged(plugins::port_status({"p", "/_battery"})));  // not an object
+  EXPECT_TRUE(unchanged(plugins::port_status({"p", "/_battery"})));  // not JSON
+
+  const auto started = std::chrono::steady_clock::now();
+  EXPECT_TRUE(unchanged(plugins::port_status({"p", "/_battery"})));  // no answer: the menu doesn't wait long
+  EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::milliseconds(plugins::PORT_STATUS_TIMEOUT_MS + 1500));
+  service.close();
+}
+
+TEST_F(PluginsTest, PortStatusCommandsShowTheServicesLabelInClientMenus) {
+  reply_server_t service {{
+    json_reply(R"({"label": "Battery 45%", "icon": "material:battery_3_bar"})"),
+    json_reply(R"({"hidden": true})"),
+  }};
+  const auto dir = write_panel_plugin(builtin_dir, "p", service.port);
+  auto manifest = manifest_with_panel("p", service.port);
+  manifest["client_commands"] = json::parse(std::format(R"([{{"id": "battery", "label": "Battery", "icon": "material:battery_unknown",
+                                                           "action": "{}", "args": ["p", "/_battery"], "close_menu": false}}])",
+                                                        plugins::PORT_STATUS_ACTION));
+  write_text(dir / "plugin.json", manifest.dump(2));
+  write_text(state_file, R"({"plugins":{"p":{"installed":true,"active":true}}})");
+  plugins::load(paths());
+  ASSERT_TRUE(client_commands::has_action(std::string {plugins::PORT_STATUS_ACTION}));
+
+  const client_commands::run_context_t context;
+  auto commands = plugins::offered_client_commands({}).at(0).grouped;
+  ASSERT_EQ(commands.size(), 1);
+  client_commands::apply_action_status(commands, context);
+  ASSERT_EQ(commands.size(), 1);
+  EXPECT_EQ(commands[0].label, "Battery 45%");
+  EXPECT_EQ(commands[0].icon, "material:battery_3_bar");
+  EXPECT_FALSE(commands[0].close_menu);
+
+  commands = plugins::offered_client_commands({}).at(0).grouped;
+  client_commands::apply_action_status(commands, context);
+  EXPECT_TRUE(commands.empty());  // no controller connected
+}
+
+namespace {
+  /**
    * @brief A local HTTP service that accepts one connection and lets the test script what it sends.
    */
   class one_shot_service_t {

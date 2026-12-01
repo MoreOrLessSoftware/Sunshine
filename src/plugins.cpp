@@ -1836,6 +1836,15 @@ namespace plugins {
     stop_reinstaller();
     wait_for_task();
     proxy_streams_stopping = false;
+    client_commands::register_action(
+      std::string {PORT_STATUS_ACTION},
+      [](const client_commands::run_context_t &, const std::vector<std::string> &) {
+        return client_commands::action_result_t {};  // a command that keeps the menu open then shows the latest status
+      },
+      [](const client_commands::run_context_t &, const std::vector<std::string> &args) {
+        return port_status(args);
+      }
+    );
 
     auto &reg = registry();
     std::scoped_lock lock {reg.mutex};
@@ -3962,7 +3971,7 @@ namespace plugins {
     proxy_streams_stopping = true;
   }
 
-  result_e proxy_get(const std::string &id, const std::string &path, proxy_response_t &out, std::string &error) {
+  result_e proxy_get(const std::string &id, const std::string &path, proxy_response_t &out, std::string &error, long timeout_ms) {
     int port = 0;
     if (const auto result = resolve_proxy(id, path, port, error); result != result_e::ok) {
       return result;
@@ -3983,7 +3992,7 @@ namespace plugins {
       body->append(data, size * count);
       return size * count;
     };
-    curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT_MS, 3000L);
+    curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT_MS, timeout_ms);
     curl_easy_setopt(curl.get(), CURLOPT_WRITEFUNCTION, write);
     curl_easy_setopt(curl.get(), CURLOPT_WRITEDATA, &out.body);
 
@@ -3993,6 +4002,39 @@ namespace plugins {
     }
     response_head(curl.get(), out.status, out.content_type);
     return result_e::ok;
+  }
+
+  client_commands::action_display_t port_status(const std::vector<std::string> &args) {
+    client_commands::action_display_t display;
+    if (args.size() != 2) {
+      BOOST_LOG(warning) << "The "sv << PORT_STATUS_ACTION << " action needs a plugin ID and a path"sv;
+      return display;
+    }
+    proxy_response_t response;
+    std::string error;
+    if (proxy_get(args[0], args[1], response, error, PORT_STATUS_TIMEOUT_MS) != result_e::ok) {
+      BOOST_LOG(debug) << "No menu status from plugin ["sv << args[0] << "]: "sv << error;
+      return display;
+    }
+    if (response.status != 200) {
+      BOOST_LOG(debug) << "No menu status from plugin ["sv << args[0] << "]: HTTP "sv << response.status;
+      return display;
+    }
+    const auto status = json::parse(response.body, nullptr, false);
+    if (!status.is_object()) {
+      BOOST_LOG(debug) << "Ignoring the menu status of plugin ["sv << args[0] << "]: not a JSON object"sv;
+      return display;
+    }
+    if (const auto it = status.find("hidden"); it != status.end() && it->is_boolean()) {
+      display.hidden = it->get<bool>();
+    }
+    if (const auto it = status.find("label"); it != status.end() && it->is_string()) {
+      display.label = it->get<std::string>();
+    }
+    if (const auto it = status.find("icon"); it != status.end() && it->is_string()) {
+      display.icon = it->get<std::string>();
+    }
+    return display;
   }
 
   void set_change_callback(std::function<void()> callback) {

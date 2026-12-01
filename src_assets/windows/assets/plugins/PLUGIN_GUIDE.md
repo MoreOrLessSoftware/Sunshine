@@ -294,7 +294,7 @@ plugin (or its `menu_label`); a command with `"top_level": true` is shown with t
 | `label`      | No       | The button's text. Defaults to `id`.                                                               |
 | `icon`       | No       | The button's icon, such as `material:pause_circle`.                                                |
 | `script`     | One of   | A `.ps1` file directly inside the plugin folder, run with the [script environment](#script-environment) in the plugin folder, without a console window, and left running. |
-| `action`     | One of   | Reserved for plugins that come with Sunshine: an action Sunshine itself runs, such as the xgpad plugin's switch between Xbox and DualSense controllers. Imported plugins can't use it. |
+| `action`     | One of   | Reserved for plugins that come with Sunshine: an action Sunshine itself runs, such as the xgpad plugin's switch between Xbox and DualSense controllers, or `plugin.port_status` (see below). Imported plugins can't use it. |
 | `args`       | No       | Arguments passed to `script` or `action`.                                                          |
 | `steps`      | One of   | Key chords to type instead of running a script: an array of chords, each an array of Windows virtual-key codes, such as `[[162, 160, 27]]` for Ctrl+Shift+Esc. Each chord's keys are pressed in order, 50 ms apart, then released in reverse; the next chord starts 100 ms later. |
 | `elevated`   | No       | Whether `script` runs as administrator. Defaults to the plugin's `elevated`.                       |
@@ -304,6 +304,12 @@ plugin (or its `menu_label`); a command with `"top_level": true` is shown with t
 | `status_file` | No      | A JSON file name in the plugin's data folder. While it exists, its `label` and `icon` replace the command's, so a script can show what the command will do next, such as *Resume* after a *Suspend*. Sunshine reads it each time a client opens its menu. When the command keeps the menu open (`close_menu` is `false`, or the user chose that), Sunshine waits up to 4 seconds for the script to end before telling the client it ran, and clients that reload their menu then show the new label and icon straight away. |
 
 Client commands only run while a stream is running, so they can rely on the plugin's do script having run.
+
+A bundled plugin with a local service can show that service's state on a command with the `plugin.port_status`
+action and `"args": ["<plugin id>", "<path>"]`. Each time a client opens its menu, Sunshine requests the path on the
+plugin's panel `port` and applies the `label`, `icon` and `hidden` of the JSON object it answers with; when nothing
+answers within half a second, the command shows as the manifest defines it. Running the command does nothing, so with
+`"close_menu": false` it refreshes what it shows. The Stadia Controller plugin shows the controllers' battery this way.
 
 ## Panels
 A panel is an HTML page from the plugin folder that the web UI shows in a frame on the plugin's card, for example a

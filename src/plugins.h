@@ -960,9 +960,34 @@ namespace plugins {
    * @param path Path and query to request.
    * @param out Receives the response.
    * @param error Receives the reason when the request is rejected or fails.
+   * @param timeout_ms How long the whole request may take, in milliseconds.
    * @return `ok`, `not_found`, `invalid` (no proxy port or a bad path) or `unavailable` (nothing answered).
    */
-  result_e proxy_get(const std::string &id, const std::string &path, proxy_response_t &out, std::string &error);
+  result_e proxy_get(const std::string &id, const std::string &path, proxy_response_t &out, std::string &error, long timeout_ms = 3000);
+
+  /**
+   * @brief Name of the client command action that shows a label and icon read from a plugin's local service.
+   *
+   * Its arguments are a plugin ID and a path on that plugin's panel port. Each time a client opens its menu,
+   * Sunshine requests the path (see `proxy_get()`, with a timeout of `PORT_STATUS_TIMEOUT_MS`) and applies the
+   * `label`, `icon` and `hidden` of the JSON object it answers with; when nothing answers in time the command
+   * shows as its manifest defines it. Running the command does nothing, so a command that keeps the menu open
+   * refreshes what it shows.
+   */
+  inline constexpr std::string_view PORT_STATUS_ACTION = "plugin.port_status";
+
+  /**
+   * @brief How long `PORT_STATUS_ACTION` waits for a plugin's service while a client's menu is being built.
+   */
+  inline constexpr long PORT_STATUS_TIMEOUT_MS = 500;
+
+  /**
+   * @brief Decide how a `PORT_STATUS_ACTION` command shows, from the plugin's local service.
+   *
+   * @param args The plugin ID and the path to request.
+   * @return The label, icon and visibility the service answered with, or nothing to change when it can't be read.
+   */
+  client_commands::action_display_t port_status(const std::vector<std::string> &args);
 
   /**
    * @brief Receives the status and content type of a streamed panel response, before any of its body.
