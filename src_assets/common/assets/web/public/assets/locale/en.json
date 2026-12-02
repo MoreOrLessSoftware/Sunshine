@@ -604,7 +604,7 @@
     "restart_done": "Sunshine restarted.",
     "restart_now": "Restart Now",
     "restarted": "Sunshine restarted. Reload the page to see its current state.",
-    "restarting_desc": "This page carries on when Sunshine is back.",
+    "restarting_desc": "Hold tight, Sunshine will be back shortly.",
     "restarting_slow": "This is taking longer than usual. If Sunshine doesn't come back, check its log on the host.",
     "restarting_title": "Restarting Sunshine",
     "retry": "Retry Now",
