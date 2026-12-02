@@ -95,6 +95,18 @@ namespace confighttp {
    * @param request The HTTP request object.
    */
   void getHealth(const resp_https_t &response, const req_https_t &request);
+
+  /**
+   * @brief Restart Sunshine for the web UI.
+   *
+   * The request may name the process it means, as `{"boot_id": "<uuid>"}`; one naming an earlier process is refused
+   * with 409 Conflict, as Sunshine has restarted since. Sunshine answers before it exits: a browser re-sends a request
+   * whose connection closes without an answer, which would restart the next Sunshine too.
+   *
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   */
+  void restart(const resp_https_t &response, const req_https_t &request);
   void getCSRFToken(const resp_https_t &response, const req_https_t &request);
 
   /**
@@ -372,6 +384,13 @@ namespace confighttp {
    * @brief Restore the production XDG Portal token path provider after a unit test.
    */
   void reset_portal_token_path_provider_for_testing();
+
+  /**
+   * @brief Replace what `restart()` does once it has answered, for unit tests.
+   *
+   * @param restart Called instead of restarting Sunshine, or empty to restart it again.
+   */
+  void set_restart_for_testing(std::function<void()> restart);
 #endif
 
   // Browse helper functions (also exposed for unit testing)

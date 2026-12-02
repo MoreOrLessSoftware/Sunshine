@@ -116,6 +116,18 @@ namespace confighttp {
       return path_provider;
     }
 #endif
+
+    /**
+     * @brief Return what `restart()` runs once it has answered.
+     *
+     * @return The restart, which unit tests can replace.
+     */
+    std::function<void()> &restart_function() {
+      static std::function<void()> restart = []() {
+        platf::restart();
+      };
+      return restart;
+    }
   }  // namespace
 
   /**
@@ -134,6 +146,12 @@ namespace confighttp {
   void reset_portal_token_path_provider_for_testing() {
     portal_token_path_provider() = []() {
       return platf::appdata() / "portal_token";
+    };
+  }
+
+  void set_restart_for_testing(std::function<void()> restart) {
+    restart_function() = restart ? std::move(restart) : []() {
+      platf::restart();
     };
   }
 #endif
@@ -2189,9 +2207,10 @@ namespace confighttp {
    * @brief Authenticate a Web UI request and restart the Sunshine process.
    *
    * @param response HTTP response used for authentication or CSRF failures.
-   * @param request HTTP request carrying the client identity and CSRF token.
+   * @param request HTTP request carrying the client identity and CSRF token, and optionally the boot ID of the
+   *                process to restart as `{"boot_id": "<uuid>"}`.
    *
-   * @api_examples{/api/restart| POST| null}
+   * @api_examples{/api/restart| POST| {"boot_id": "3f2b9c1e-7d4a-4e8b-9c1f-2a6d5e8b7c90"}}
    */
   void restart(const resp_https_t &response, const req_https_t &request) {
     if (!authenticate(response, request)) {
@@ -2205,8 +2224,56 @@ namespace confighttp {
 
     print_req(request);
 
-    // We may not return from this call
-    platf::restart();
+    // A request for an earlier process is a browser re-sending it after that process exited: this one is already new
+    std::stringstream ss;
+    ss << request->content.rdbuf();
+    if (const auto body = ss.str(); !body.empty()) {
+      nlohmann::json input;
+      try {
+        input = nlohmann::json::parse(body);
+      } catch (const nlohmann::json::exception &) {
+        bad_request(response, request, "Invalid JSON");
+        return;
+      }
+      if (!input.is_object()) {
+        bad_request(response, request, "The request must be an object");
+        return;
+      }
+      if (const auto id = input.find("boot_id"); id != input.end()) {
+        if (!id->is_string()) {
+          bad_request(response, request, "'boot_id' must be a string");
+          return;
+        }
+        if (id->get<std::string>() != boot_id()) {
+          BOOST_LOG(info) << "Web UI: ignoring a restart meant for an earlier Sunshine process"sv;
+          nlohmann::json tree;
+          tree["status_code"] = SimpleWeb::StatusCode::client_error_conflict;
+          tree["status"] = false;
+          tree["error"] = "Sunshine has already restarted";
+          SimpleWeb::CaseInsensitiveMultimap headers;
+          headers.emplace("Content-Type", "application/json");
+          headers.emplace("X-Frame-Options", "DENY");
+          headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
+          response->write(SimpleWeb::StatusCode::client_error_conflict, tree.dump(), headers);
+          return;
+        }
+      }
+    }
+
+    // Answer before exiting: a browser re-sends a request whose connection closes without an answer, which would
+    // restart the next Sunshine as soon as it starts
+    nlohmann::json tree;
+    tree["status"] = true;
+    SimpleWeb::CaseInsensitiveMultimap headers;
+    headers.emplace("Content-Type", "application/json");
+    headers.emplace("Connection", "close");
+    headers.emplace("X-Frame-Options", "DENY");
+    headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
+    response->write(tree.dump(), headers);
+    response->send([](const SimpleWeb::error_code &) {
+      // We may not return from this call
+      restart_function()();
+    });
   }
 
   /**

@@ -14,10 +14,12 @@
 
 // standard includes
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <thread>
 #include <utility>
@@ -318,6 +320,7 @@ protected:
     };
 
     server->resource["^/health-test$"]["GET"] = confighttp::getHealth;
+    server->resource["^/restart-test$"]["POST"] = confighttp::restart;
 
     // Add a route to test browseDirectory
     server->resource["^/browse-test$"]["GET"] = [](
@@ -380,6 +383,7 @@ protected:
       server_thread.join();
     }
     confighttp::reset_portal_token_path_provider_for_testing();
+    confighttp::set_restart_for_testing({});
 
     config::sunshine.username = saved_username;
     config::sunshine.password = saved_password;
@@ -1060,6 +1064,83 @@ TEST_F(ConfigHttpTest, HealthReportsTheBootIdWithoutLogin) {
   EXPECT_TRUE(body["status"].get<bool>());
   EXPECT_EQ(body["boot_id"].get<std::string>(), confighttp::boot_id());
   EXPECT_EQ(body.size(), 2);
+}
+
+// Test: a restart is answered before Sunshine restarts, so the browser has nothing to re-send
+TEST_F(ConfigHttpTest, RestartAnswersBeforeRestarting) {
+  std::promise<void> restarted;
+  auto restarted_future = restarted.get_future();
+  std::atomic<int> restarts {0};
+  confighttp::set_restart_for_testing([&]() {
+    if (restarts.fetch_add(1) == 0) {
+      restarted.set_value();
+    }
+  });
+
+  SimpleWeb::CaseInsensitiveMultimap headers;
+  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Origin", std::format("https://localhost:{}", port));
+  headers.emplace("Content-Type", "application/json");
+
+  const auto body = nlohmann::json {{"boot_id", confighttp::boot_id()}}.dump();
+  const auto response = client->request("POST", "/restart-test", body, headers);
+  ASSERT_EQ(response->status_code, "200 OK");
+  EXPECT_TRUE(nlohmann::json::parse(response->content.string()).at("status").get<bool>());
+  const auto connection = response->header.find("Connection");
+  ASSERT_NE(connection, response->header.end());
+  EXPECT_EQ(connection->second, "close");
+  assert_security_headers(response);
+
+  ASSERT_EQ(restarted_future.wait_for(5s), std::future_status::ready);
+  EXPECT_EQ(restarts.load(), 1);
+}
+
+// Test: a restart without a boot ID, as older pages send it, still restarts
+TEST_F(ConfigHttpTest, RestartWithoutABootIdRestarts) {
+  std::promise<void> restarted;
+  auto restarted_future = restarted.get_future();
+  confighttp::set_restart_for_testing([&]() {
+    restarted.set_value();
+  });
+
+  SimpleWeb::CaseInsensitiveMultimap headers;
+  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Origin", std::format("https://localhost:{}", port));
+
+  const auto response = client->request("POST", "/restart-test", "", headers);
+  ASSERT_EQ(response->status_code, "200 OK");
+  ASSERT_EQ(restarted_future.wait_for(5s), std::future_status::ready);
+}
+
+// Test: a restart meant for an earlier process, or a malformed one, is refused and restarts nothing
+TEST_F(ConfigHttpTest, RestartForAnotherProcessIsRefused) {
+  std::atomic<int> restarts {0};
+  confighttp::set_restart_for_testing([&]() {
+    restarts++;
+  });
+
+  SimpleWeb::CaseInsensitiveMultimap headers;
+  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Origin", std::format("https://localhost:{}", port));
+  headers.emplace("Content-Type", "application/json");
+
+  auto response = client->request("POST", "/restart-test", R"({"boot_id": "00000000-0000-0000-0000-000000000000"})", headers);
+  ASSERT_EQ(response->status_code, "409 Conflict");
+  const auto refused = nlohmann::json::parse(response->content.string());
+  EXPECT_FALSE(refused.at("status").get<bool>());
+  EXPECT_EQ(refused.at("error").get<std::string>(), "Sunshine has already restarted");
+
+  for (const auto *body : {R"({"boot_id": 5})", "[1]", "not json"}) {
+    response = client->request("POST", "/restart-test", body, headers);
+    EXPECT_EQ(response->status_code, "400 Bad Request") << body;
+  }
+
+  // Without a login nothing restarts either
+  response = client->request("POST", "/restart-test", "");
+  EXPECT_EQ(response->status_code, "401 Unauthorized");
+
+  std::this_thread::sleep_for(100ms);
+  EXPECT_EQ(restarts.load(), 0);
 }
 
 // Test: the boot ID stays the same for the life of the process

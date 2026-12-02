@@ -288,7 +288,9 @@ export async function restartSunshine() {
 
   let response = null
   try {
-    response = await apiFetch('./api/restart', {method: 'POST', headers: {'Content-Type': 'application/json'}})
+    // Naming the process to restart means a copy of the request that reaches the next one is refused
+    const body = restart?.fromBootId ? JSON.stringify({boot_id: restart.fromBootId}) : undefined
+    response = await apiFetch('./api/restart', {method: 'POST', headers: {'Content-Type': 'application/json'}, body})
   } catch {
     // Sunshine can exit before it answers, which is what a restart looks like
   }
