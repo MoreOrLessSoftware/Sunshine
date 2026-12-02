@@ -883,6 +883,44 @@ TEST(ClientCommandsPrograms, ATildeMatchesAProgramThatIsRunning) {
   EXPECT_FALSE(client_commands::matches(std::vector<std::string> {"~notepad"}, ""));
 }
 
+TEST(ClientCommandsPrograms, ADashExcludesAProgramInTheForeground) {
+  const client_commands::host_programs_t game {"Game.exe", {"obs64.exe"}};
+  const client_commands::host_programs_t other {"explorer.exe", {"obs64.exe"}};
+
+  // Only exclusions: every other program
+  EXPECT_FALSE(client_commands::matches(std::vector<std::string> {"-game"}, game));
+  EXPECT_FALSE(client_commands::matches(std::vector<std::string> {"-C:\\Games\\game.exe"}, game));
+  EXPECT_TRUE(client_commands::matches(std::vector<std::string> {"-game"}, other));
+  EXPECT_TRUE(client_commands::matches(std::vector<std::string> {"-game", "-other"}, other));
+  EXPECT_TRUE(client_commands::matches(std::vector<std::string> {"-game"}, ""));
+
+  // With other names: one of them has to match, and the exclusion wins
+  EXPECT_FALSE(client_commands::matches(std::vector<std::string> {"~obs64", "-game"}, game));
+  EXPECT_TRUE(client_commands::matches(std::vector<std::string> {"~obs64", "-game"}, other));
+  EXPECT_FALSE(client_commands::matches(std::vector<std::string> {"notepad", "-game"}, other));
+  EXPECT_FALSE(client_commands::matches(std::vector<std::string> {"game", "-game"}, game));
+
+  // An exclusion only looks at the foreground
+  EXPECT_TRUE(client_commands::matches(std::vector<std::string> {"-obs64"}, game));
+}
+
+TEST(ClientCommandsPrograms, AnExcludedProgramHidesCommandsAndGroups) {
+  const client_commands::host_programs_t game {"game.exe", {}};
+  const client_commands::host_programs_t other {"explorer.exe", {}};
+  const std::vector<client_commands::command_t> commands {
+    {.id = "a", .label = "Anywhere"},
+    {.id = "n", .label = "Not in games", .programs = {"-game"}},
+  };
+  EXPECT_EQ(client_commands::offered_commands(commands, game).size(), 1);
+  EXPECT_EQ(client_commands::offered_commands(commands, other).size(), 2);
+
+  const std::vector<client_commands::program_group_t> groups {
+    {.id = "g", .label = "Desktop", .programs = {"-game"}, .commands = {{.id = "c", .label = "C"}}},
+  };
+  EXPECT_TRUE(client_commands::program_offer(groups, game).empty());
+  EXPECT_EQ(client_commands::program_offer(groups, other).size(), 1);
+}
+
 TEST(ClientCommandsPrograms, TheHostsProgramsAreLookedUpOnceWhenNeeded) {
   client_commands::set_foreground_program_for_testing("game.exe");
   client_commands::set_running_programs_for_testing(std::vector<std::string> {"obs64.exe"});

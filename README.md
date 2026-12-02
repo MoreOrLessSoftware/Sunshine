@@ -37,7 +37,7 @@ Bundled plugins:
 Buttons that Sunshine adds to a Moonlight client's in-stream overlay menu. Each one types a key combination on the host or starts a program or script. See the [client command docs](docs/client_commands.md).
 
 - Edit them on the **Client Commands** page, for all streams, for one application, or for a group of programs.
-- Program groups appear when one of their programs is in the foreground (or, with a `~` before the name, just running).
+- Program groups appear when one of their programs is in the foreground (or, with a `~` before the name, just running); a `-` before a name leaves them out while that program is in the foreground.
 - Plugins add commands of their own, and you can change their labels, icons and programs, and whether they close the menu. Bundled plugins can also offer commands that Sunshine itself carries out, such as switching your controllers between Xbox and DualSense.
 - Individual commands can be turned on or off. Command lines are told which client and application they run for.
 

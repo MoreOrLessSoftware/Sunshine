@@ -299,10 +299,12 @@ namespace client_commands {
   /**
    * @brief Check whether a list of programs includes a program.
    *
-   * @param programs File names of the programs, with or without `.exe`. A path matches by its file name, and a name
-   * starting with `~` matches that program whether or not it is in the foreground.
+   * @param programs File names of the programs, with or without `.exe`. A path matches by its file name, a name
+   * starting with `~` matches that program whether or not it is in the foreground, and a name starting with `-`
+   * excludes that program.
    * @param program File name of the program, such as `notepad.exe`, taken to be the only one running.
-   * @return `true` when one of the programs has the same file name, ignoring case.
+   * @return `true` when one of the programs has the same file name, ignoring case, and none excludes it, or when the
+   * list only excludes programs and none of them is this one.
    */
   bool matches(const std::vector<std::string> &programs, std::string_view program);
 
@@ -310,9 +312,11 @@ namespace client_commands {
    * @brief Check whether a list of programs includes one on the host.
    *
    * @param programs File names of the programs, with or without `.exe`. A path matches by its file name. A name
-   * matches the program in the foreground, or any running program when it starts with `~`.
+   * matches the program in the foreground, or any running program when it starts with `~`. A name starting with `-`
+   * excludes the program in the foreground.
    * @param host The programs on the host.
-   * @return `true` when one of the programs matches.
+   * @return `true` when one of the programs matches and the program in the foreground isn't excluded, or when the
+   * list only excludes programs and the one in the foreground isn't among them.
    */
   bool matches(const std::vector<std::string> &programs, const host_programs_t &host);
 

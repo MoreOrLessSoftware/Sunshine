@@ -665,7 +665,7 @@ namespace client_commands {
     /**
      * @brief Check whether a name from a list of programs is a program's file name.
      *
-     * @param name File name or path from the list, without a leading `~`; the `.exe` can be left out.
+     * @param name File name or path from the list, without a leading `~` or `-`; the `.exe` can be left out.
      * @param program File name of a program, such as `notepad.exe`.
      * @return `true` when they match, ignoring case.
      */
@@ -704,7 +704,23 @@ namespace client_commands {
   }
 
   bool matches(const std::vector<std::string> &programs, const host_programs_t &host) {
-    return std::ranges::any_of(programs, [&host](const std::string &name) {
+    const auto excluded = [](const std::string &name) {
+      return name.starts_with('-');
+    };
+    // A program with a - before its name rules the list out while it's in the foreground
+    if (std::ranges::any_of(programs, [&host, &excluded](const std::string &name) {
+          return excluded(name) && same_program(std::string_view {name}.substr(1), host.foreground());
+        })) {
+      return false;
+    }
+    // A list of nothing but exclusions matches every other program
+    if (!programs.empty() && std::ranges::all_of(programs, excluded)) {
+      return true;
+    }
+    return std::ranges::any_of(programs, [&host, &excluded](const std::string &name) {
+      if (excluded(name)) {
+        return false;
+      }
       if (name.starts_with('~')) {
         return host.running(std::string_view {name}.substr(1));
       }
