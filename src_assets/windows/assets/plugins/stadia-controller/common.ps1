@@ -23,6 +23,7 @@ $FfmpegExe = Join-Path $BinDir 'ffmpeg.exe'
 $FfmpegVersionFile = Join-Path $DataDir 'ffmpeg.version'  # the checksum of the zip $FfmpegExe came from
 $FfmpegPathFile = Join-Path $DataDir 'ffmpeg.path'  # the ffmpeg.exe the receiver uses, so streams skip the search
 $AudioMenuFile = Join-Path $DataDir 'audio-menu.json'  # the headset audio command's state, label and icon
+$MuteStreamFile = Join-Path $DataDir 'stream-mute.json'  # whether Sunshine mutes the stream's audio (the manifest's mute_stream_file)
 
 function Test-ReceiverListening {
     <# Whether anything listens on the receiver's port. Calling a closed local port takes the full request timeout. #>
@@ -191,6 +192,9 @@ function Set-AudioMenu([bool]$On) {
         [ordered]@{ on = $false; label = 'Headset audio: off'; icon = 'material:headset_off' }
     }
     [IO.File]::WriteAllText($AudioMenuFile, ($menu | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding $false))
+    # With "Mute the stream while headset audio is on", Sunshine reads this once the script that changed it has ended
+    $mute = @{ muted = ($On -and $env:SUNSHINE_PLUGIN_OPT_MUTE_STREAM -eq 'true') }
+    [IO.File]::WriteAllText($MuteStreamFile, ($mute | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding $false))
 }
 
 function Test-AudioMenuOn {
@@ -368,7 +372,7 @@ function Start-Receiver {
     $deadline = (Get-Date).AddSeconds(20)
     while ((Get-Date) -lt $deadline) {
         if ($process.HasExited) {
-            Remove-Item $PidFile, $AudioMenuFile -Force -ErrorAction SilentlyContinue
+            Remove-Item $PidFile, $AudioMenuFile, $MuteStreamFile -Force -ErrorAction SilentlyContinue
             Resume-WindowsTime
             $reason = (Get-Content $err -ErrorAction SilentlyContinue | Where-Object { $_ }) -join ' '
             if (-not $reason) {
@@ -406,6 +410,6 @@ function Stop-Receiver {
     elseif (-not (Get-ReceiverStatus)) {
         Write-Output 'The receiver is not running'
     }
-    Remove-Item $PidFile, $AudioMenuFile -Force -ErrorAction SilentlyContinue
+    Remove-Item $PidFile, $AudioMenuFile, $MuteStreamFile -Force -ErrorAction SilentlyContinue
     Resume-WindowsTime
 }
