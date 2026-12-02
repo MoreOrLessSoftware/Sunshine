@@ -23,7 +23,7 @@ $FfmpegExe = Join-Path $BinDir 'ffmpeg.exe'
 $FfmpegVersionFile = Join-Path $DataDir 'ffmpeg.version'  # the checksum of the zip $FfmpegExe came from
 $FfmpegPathFile = Join-Path $DataDir 'ffmpeg.path'  # the ffmpeg.exe the receiver uses, so streams skip the search
 $AudioMenuFile = Join-Path $DataDir 'audio-menu.json'  # the headset audio command's state, label and icon
-$MuteStreamFile = Join-Path $DataDir 'stream-mute.json'  # whether Sunshine mutes the stream's audio (the manifest's mute_stream_file)
+$MuteStreamFile = Join-Path $DataDir 'stream-mute.json'  # the manifest's mute_stream_file: the receiver keeps it while it runs
 
 function Test-ReceiverListening {
     <# Whether anything listens on the receiver's port. Calling a closed local port takes the full request timeout. #>
@@ -192,9 +192,6 @@ function Set-AudioMenu([bool]$On) {
         [ordered]@{ on = $false; label = 'Headset audio: off'; icon = 'material:headset_off' }
     }
     [IO.File]::WriteAllText($AudioMenuFile, ($menu | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding $false))
-    # With "Mute the stream while headset audio is on", Sunshine reads this once the script that changed it has ended
-    $mute = @{ muted = ($On -and $env:SUNSHINE_PLUGIN_OPT_MUTE_STREAM -eq 'true') }
-    [IO.File]::WriteAllText($MuteStreamFile, ($mute | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding $false))
 }
 
 function Test-AudioMenuOn {
@@ -354,6 +351,12 @@ function Start-Receiver {
     $audio = @(Get-AudioArguments)
     $arguments += $audio
     $arguments += @('--audio-volume', (Get-HeadsetVolume).ToString([Globalization.CultureInfo]::InvariantCulture))
+    # With "Mute the stream while headset audio is on", the receiver keeps the mute file: muted only while a
+    # controller's headset is actually getting audio, and it tells Sunshine on its pipe each time that changes
+    Remove-Item $MuteStreamFile -Force -ErrorAction SilentlyContinue
+    if ($env:SUNSHINE_PLUGIN_OPT_MUTE_STREAM -eq 'true') {
+        $arguments += @('--stream-mute-file', "`"$MuteStreamFile`"")
+    }
     Set-AudioMenu ($audio.Count -gt 0)
     $audioText = if ($audio.Count) { "headset audio $($audio[1])" } else { 'no headset audio' }
 

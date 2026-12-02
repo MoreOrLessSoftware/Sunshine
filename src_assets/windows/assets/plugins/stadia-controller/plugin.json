@@ -1,7 +1,7 @@
 {
   "id": "stadia-controller",
   "name": "Stadia Controller",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "summary": "Turns a Stadia Controller in Wi-Fi mode into a virtual Xbox controller while streaming.",
   "description": "Runs the Stadiacast receiver while a stream is running, so a Stadia Controller in Wi-Fi mode becomes a virtual Xbox controller on this PC. Wake the controller once the stream has started. Uses Stadiacast and the xgpad driver (or ViGEmBus).",
   "author": "Sunshine",
@@ -127,7 +127,7 @@
       "id": "mute_stream",
       "type": "boolean",
       "label": "Mute the stream while headset audio is on",
-      "description": "Moonlight gets silence while the headset plays, so the sound isn't heard twice. It returns when the headset is switched off or the stream ends. This PC's speakers aren't changed.",
+      "description": "Moonlight gets silence while the headset plays, so the sound isn't heard twice. Until a controller's headset actually gets audio (it's asleep, not connected, or can't play), Moonlight keeps the sound. It returns when the headset is switched off, stops getting audio, or the stream ends. This PC's speakers aren't changed.",
       "default": false
     },
     {
