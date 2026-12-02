@@ -780,8 +780,9 @@ namespace plugins {
   /**
    * @brief Mute or unmute the audio streamed to clients as the plugins ask (see `stream_mute_requested()`).
    *
-   * Called once the plugins' do or undo scripts have run, and after a client command ran, since those are what
-   * change the plugins' mute files. Nothing watches the files in between.
+   * Called once the plugins' do or undo scripts have run, after a client command ran, and when a program on this PC
+   * says on the remote menu pipe that it changed a mute file (see remote_menu::handle_line()). Nothing watches the
+   * files in between.
    */
   void refresh_stream_mute();
 

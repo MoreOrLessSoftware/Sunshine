@@ -183,6 +183,30 @@ TEST_F(RemoteMenuTest, HandleLineSendsMessages) {
   EXPECT_EQ(messages[2].action, remote_menu::action_e::close);
 }
 
+TEST_F(RemoteMenuTest, StreamMuteLineCallsTheHandler) {
+  // Without a handler the line is still valid, and nothing happens
+  EXPECT_EQ(remote_menu::handle_line(R"({"type":"stream_mute"})"), "");
+
+  int calls = 0;
+  remote_menu::set_stream_mute_handler([&calls]() {
+    ++calls;
+  });
+  EXPECT_EQ(remote_menu::handle_line(R"({"type":"stream_mute"})"), "");
+  EXPECT_EQ(remote_menu::handle_line(R"({"type":"stream_mute","muted":true})"), "");
+  EXPECT_EQ(calls, 2);
+
+  // It goes to no session's client
+  auto queue = make_queue();
+  remote_menu::session_started(&session_a, queue);
+  EXPECT_EQ(remote_menu::handle_line(R"({"type":"stream_mute"})"), "");
+  EXPECT_TRUE(drain(queue).empty());
+  EXPECT_EQ(calls, 3);
+
+  remote_menu::reset();
+  EXPECT_EQ(remote_menu::handle_line(R"({"type":"stream_mute"})"), "");
+  EXPECT_EQ(calls, 3);
+}
+
 TEST_F(RemoteMenuTest, HandleLineRejectsBadLines) {
   EXPECT_EQ(remote_menu::handle_line("not json"), "not a JSON object");
   EXPECT_EQ(remote_menu::handle_line("[1]"), "not a JSON object");

@@ -537,7 +537,9 @@ int main(int argc, char *argv[]) {
   std::jthread rtspThread {rtsp_stream::start};
 
 #ifdef _WIN32
-  // Gamepads on this PC (like a Stadia Controller's receiver) can work a client's overlay menu
+  // Gamepads on this PC (like a Stadia Controller's receiver) can work a client's overlay menu,
+  // and say when they changed a plugin's mute file
+  remote_menu::set_stream_mute_handler(plugins::refresh_stream_mute);
   auto remote_menu_pipe = remote_menu::start_pipe_server();
 #endif
 

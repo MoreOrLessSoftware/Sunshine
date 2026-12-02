@@ -34,6 +34,7 @@ namespace remote_menu {
     std::map<int, listener_t> listeners;  ///< By id.
     int next_listener_id = 1;  ///< The next add_listener() id.
     state_t last_state {};  ///< What listeners were last told.
+    std::function<void()> stream_mute_handler;  ///< What a `stream_mute` line calls.
 
     /**
      * @brief The state, with the mutex held.
@@ -157,6 +158,11 @@ namespace remote_menu {
     return target.queue->raise(copy);
   }
 
+  void set_stream_mute_handler(std::function<void()> handler) {
+    std::lock_guard lock {mutex};
+    stream_mute_handler = std::move(handler);
+  }
+
   std::string handle_line(std::string_view line) {
     const auto object = nlohmann::json::parse(line, nullptr, false);
     if (object.is_discarded() || !object.is_object()) {
@@ -170,6 +176,18 @@ namespace remote_menu {
 
     message_t message {};
     const auto &name = type->get_ref<const std::string &>();
+    if (name == "stream_mute") {
+      std::function<void()> handler;
+      {
+        std::lock_guard lock {mutex};
+        handler = stream_mute_handler;
+      }
+      // Called without the lock: reading the mute files takes the plugins' own lock
+      if (handler) {
+        handler();
+      }
+      return {};
+    }
     if (name == "toggle") {
       message.action = action_e::toggle;
     } else if (name == "input") {
@@ -211,5 +229,6 @@ namespace remote_menu {
     sessions.clear();
     listeners.clear();
     last_state = {};
+    stream_mute_handler = {};
   }
 }  // namespace remote_menu

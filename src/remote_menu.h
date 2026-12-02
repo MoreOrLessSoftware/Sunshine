@@ -7,6 +7,9 @@
  * overlay menu of the most recently started session whose client takes this input, and works
  * the menu while it is open. Sunshine tells each producer whether there is such a session and
  * whether its menu is open, so the producer keeps the gamepad from the game while it is.
+ *
+ * A producer that changed a plugin's mute file (the manifest's `mute_stream_file`) also says so
+ * on the pipe, and Sunshine reads the mute files again (see set_stream_mute_handler()).
  */
 #pragma once
 
@@ -128,11 +131,19 @@ namespace remote_menu {
   bool send(const message_t &message);
 
   /**
+   * @brief Set what a `stream_mute` line from a producer calls.
+   *
+   * @param handler Reads the plugins' mute files again, or an empty function to ignore those lines.
+   */
+  void set_stream_mute_handler(std::function<void()> handler);
+
+  /**
    * @brief Handle one line from a producer.
    *
    * The line is a JSON object: `{"type": "toggle" | "input" | "close", "buttons": N, "lx": X, "ly": Y}`.
    * buttons are Moonlight button flags, lx and ly the left stick (-32768..32767, up positive);
-   * each defaults to 0.
+   * each defaults to 0. `{"type": "stream_mute"}` says a plugin's mute file changed: it calls the
+   * handler set by set_stream_mute_handler().
    *
    * @param line The line, without its newline.
    * @return An empty string when the line was valid, otherwise why it wasn't.
@@ -148,7 +159,7 @@ namespace remote_menu {
   std::string state_line(const state_t &state);
 
   /**
-   * @brief Forget every session and listener (for tests).
+   * @brief Forget every session, listener and the stream mute handler (for tests).
    */
   void reset();
 
