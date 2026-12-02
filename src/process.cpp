@@ -382,6 +382,8 @@ namespace proc {
     if (failed) {
       return -1;
     }
+    // A plugin's Do script may have asked for the stream's audio to be muted
+    plugins::refresh_stream_mute();
 
     for (auto &cmd : _app.detached) {
       boost::filesystem::path working_dir = _app.working_dir.empty() ?
@@ -612,6 +614,8 @@ namespace proc {
       finish_undo_cmd(i, result.get());
     }
     _app_prep_ran.clear();
+    // A plugin's Undo script may have taken back its mute of the stream's audio
+    plugins::refresh_stream_mute();
 
     _pipe.reset();
 

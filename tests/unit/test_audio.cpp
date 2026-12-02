@@ -70,3 +70,22 @@ TEST_P(AudioTest, TestEncode) {
   timer.join();
   capture.join();
 }
+
+TEST(AudioStreamMute, SilencesTheSamplesOnlyWhileMuted) {
+  std::vector<float> samples {0.5f, -0.25f, 1.0f};
+  audio::apply_stream_mute(samples);
+  EXPECT_EQ(samples, (std::vector<float> {0.5f, -0.25f, 1.0f}));
+
+  audio::set_stream_muted(true);
+  EXPECT_TRUE(audio::stream_muted());
+  audio::set_stream_muted(true);  // setting it again changes nothing
+  EXPECT_TRUE(audio::stream_muted());
+  audio::apply_stream_mute(samples);
+  EXPECT_EQ(samples, (std::vector<float> {0.0f, 0.0f, 0.0f}));
+
+  audio::set_stream_muted(false);
+  EXPECT_FALSE(audio::stream_muted());
+  samples = {0.5f};
+  audio::apply_stream_mute(samples);
+  EXPECT_EQ(samples, (std::vector<float> {0.5f}));
+}

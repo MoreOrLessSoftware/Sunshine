@@ -28,6 +28,7 @@
 #include <zlib.h>
 
 // local includes
+#include "audio.h"
 #include "crypto.h"
 #include "logging.h"
 #include "plugins.h"
@@ -1554,7 +1555,13 @@ namespace plugins {
     if (node.contains("client_commands") && !parse_client_commands(node["client_commands"], dir, manifest.elevated, builtin, manifest.client_commands, error)) {
       return std::nullopt;
     }
-    if (!read_string(node, "icon", manifest.icon, error) || !read_string(node, "menu_label", manifest.menu_label, error)) {
+    if (!read_string(node, "icon", manifest.icon, error) || !read_string(node, "menu_label", manifest.menu_label, error) ||
+        !read_string(node, "mute_stream_file", manifest.mute_stream_file, error)) {
+      return std::nullopt;
+    }
+    if (!manifest.mute_stream_file.empty() &&
+        (manifest.mute_stream_file.find_first_of("/\\:") != std::string::npos || manifest.mute_stream_file.starts_with('.'))) {
+      error = "'mute_stream_file' must be a file name in the plugin's data directory";
       return std::nullopt;
     }
     if (!read_string(node, "config_section", manifest.config_section, error)) {
@@ -2953,8 +2960,9 @@ namespace plugins {
           command.elevated = source.elevated;
           command.env = env;
           command.log_file = plugin_log_file(reg.paths, manifest.id);
-          // With the menu kept open, the client reloads it once told the command ran: wait for the new status
-          if (!source.status_file.empty() && !command.close_menu) {
+          // With the menu kept open, the client reloads it once told the command ran: wait for the new status.
+          // A plugin that can mute the stream is waited for too, so the mute is read once the script changed it.
+          if ((!source.status_file.empty() && !command.close_menu) || !manifest.mute_stream_file.empty()) {
             command.finish_wait = STATUS_SCRIPT_WAIT;
           }
         }
@@ -2963,6 +2971,35 @@ namespace plugins {
       offered.push_back(std::move(plugin));
     }
     return offered;
+  }
+
+  bool stream_mute_requested() {
+    auto &reg = registry();
+    std::scoped_lock lock {reg.mutex};
+    for (const auto &manifest : reg.manifests) {
+      if (manifest.mute_stream_file.empty() || !runs_for_streams(reg, manifest)) {
+        continue;
+      }
+      const auto file = plugin_data_dir(reg.paths, manifest.id) / manifest.mute_stream_file;
+      std::error_code ec;
+      if (!fs::is_regular_file(file, ec)) {
+        continue;
+      }
+      try {
+        std::ifstream in {file};
+        const auto mute = json::parse(in);
+        if (mute.is_object() && mute.value("muted", false) == true) {
+          return true;
+        }
+      } catch (const std::exception &e) {
+        BOOST_LOG(warning) << "Ignoring the mute file ["sv << path_to_utf8(file) << "]: "sv << e.what();
+      }
+    }
+    return false;
+  }
+
+  void refresh_stream_mute() {
+    audio::set_stream_muted(stream_mute_requested());
   }
 
   std::string display_plugin(const std::vector<std::string> &excluded, const std::string &client_uuid) {

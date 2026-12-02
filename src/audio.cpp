@@ -3,6 +3,8 @@
  * @brief Definitions for audio capture and encoding.
  */
 // standard includes
+#include <algorithm>
+#include <atomic>
 #include <thread>
 
 // lib includes
@@ -269,7 +271,36 @@ namespace audio {
           return;
       }
 
+      apply_stream_mute(sample_buffer);
       samples->raise(std::move(sample_buffer));
+    }
+  }
+
+  namespace {
+    /**
+     * @brief Whether clients get silence in place of the captured audio.
+     *
+     * @return The switch, shared by every stream.
+     */
+    std::atomic<bool> &stream_mute_switch() {
+      static std::atomic<bool> muted {false};
+      return muted;
+    }
+  }  // namespace
+
+  void set_stream_muted(bool muted) {
+    if (stream_mute_switch().exchange(muted) != muted) {
+      BOOST_LOG(info) << (muted ? "Muted the audio streamed to clients"sv : "Unmuted the audio streamed to clients"sv);
+    }
+  }
+
+  bool stream_muted() {
+    return stream_mute_switch().load();
+  }
+
+  void apply_stream_mute(std::vector<float> &samples) {
+    if (stream_muted()) {
+      std::ranges::fill(samples, 0.0f);
     }
   }
 

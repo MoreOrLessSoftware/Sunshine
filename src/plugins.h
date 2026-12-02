@@ -225,6 +225,7 @@ namespace plugins {
     std::vector<client_command_t> client_commands;  ///< Commands added to clients' overlay menus.
     std::string icon;  ///< Icon of the plugin's group in clients' overlay menus, or empty for the clients' default.
     std::string menu_label;  ///< Label of the plugin's group in clients' overlay menus, or empty for its name.
+    std::string mute_stream_file;  ///< JSON file in the plugin's data directory whose `muted` mutes the audio streamed to clients while it is `true`, or empty for none.
     std::string config_section;  ///< Page of the web UI's configuration the plugin's settings appear under while it is on, `input` or `video`, or empty for the configuration's Plugins section.
     std::optional<panel_t> panel;  ///< Page shown on the plugin's card.
     std::filesystem::path dir;  ///< Directory containing the manifest.
@@ -768,6 +769,21 @@ namespace plugins {
    * @return In plugin order, the commands of each active, installed plugin that has any and doesn't need a reinstall.
    */
   std::vector<offered_commands_t> offered_client_commands(const std::vector<std::string> &excluded, const client_commands::plugin_overrides_t &overrides = {}, const nlohmann::json &app_overrides = nullptr, const std::string &client_uuid = {});
+
+  /**
+   * @brief Check whether a plugin asks for the audio streamed to clients to be muted.
+   *
+   * @return `true` when the `mute_stream_file` of an active, installed plugin sets `muted` to `true`.
+   */
+  bool stream_mute_requested();
+
+  /**
+   * @brief Mute or unmute the audio streamed to clients as the plugins ask (see `stream_mute_requested()`).
+   *
+   * Called once the plugins' do or undo scripts have run, and after a client command ran, since those are what
+   * change the plugins' mute files. Nothing watches the files in between.
+   */
+  void refresh_stream_mute();
 
   /**
    * @brief Change whether a plugin is active and the values of its options.

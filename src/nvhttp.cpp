@@ -33,6 +33,7 @@
 #include "network.h"
 #include "nvhttp.h"
 #include "platform/common.h"
+#include "plugins.h"
 #include "process.h"
 #include "rtsp.h"
 #include "session_trace.h"
@@ -1839,6 +1840,8 @@ namespace nvhttp {
     // A script that keeps the menu open and updates its button is answered once it ends (see `command_t::finish_wait`),
     // from another thread, so the menu the client reloads shows the change; the response is sent when that's done
     const auto answer_ok = [response]() mutable {
+      // A plugin's command may have changed whether the stream's audio is muted
+      plugins::refresh_stream_mute();
       write_json(response, SimpleWeb::StatusCode::success_ok, {{"status", "ok"}});
     };
     switch (client_commands::run(*command, error, context, answer_ok)) {

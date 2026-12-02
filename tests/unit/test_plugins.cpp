@@ -31,6 +31,7 @@
 #endif
 
 // local includes
+#include <src/audio.h>
 #include <src/config.h>
 #include <src/plugins.h>
 #include <src/process.h>
@@ -2632,7 +2633,7 @@ TEST_F(PluginsTest, ParseManifestReadsClientCommands) {
   write_text(builtin_dir / "toggle.ps1", "exit 0\n");
   std::string error;
   auto manifest = plugins::parse_manifest(json::parse(R"({
-    "id": "p", "elevated": true, "icon": "material:pause", "menu_label": "Pause",
+    "id": "p", "elevated": true, "icon": "material:pause", "menu_label": "Pause", "mute_stream_file": "mute.json",
     "client_commands": [
       {"id": "toggle", "label": "Suspend", "icon": "material:pause_circle", "top_level": true, "script": "toggle.ps1", "args": ["on", "two words"]},
       {"id": "keys", "steps": [[17, 27]], "close_menu": false, "elevated": false}
@@ -2642,6 +2643,7 @@ TEST_F(PluginsTest, ParseManifestReadsClientCommands) {
   ASSERT_TRUE(manifest) << error;
   EXPECT_EQ(manifest->icon, "material:pause");
   EXPECT_EQ(manifest->menu_label, "Pause");
+  EXPECT_EQ(manifest->mute_stream_file, "mute.json");
   ASSERT_EQ(manifest->client_commands.size(), 2);
 
   const auto &toggle = manifest->client_commands[0];
@@ -2689,6 +2691,10 @@ TEST_F(PluginsTest, InvalidClientCommandsAreRejected) {
     {R"({"id":"p","client_commands":[{"id":"a","label":5,"script":"exists.ps1"}]})", "'label' must be a string"},
     {R"({"id":"p","icon":5})", "'icon' must be a string"},
     {R"({"id":"p","menu_label":5})", "'menu_label' must be a string"},
+    {R"({"id":"p","mute_stream_file":5})", "'mute_stream_file' must be a string"},
+    {R"({"id":"p","mute_stream_file":"../mute.json"})", "'mute_stream_file' must be a file name"},
+    {R"({"id":"p","mute_stream_file":"sub\\mute.json"})", "'mute_stream_file' must be a file name"},
+    {R"({"id":"p","mute_stream_file":".mute.json"})", "'mute_stream_file' must be a file name"},
   };
   for (const auto &[manifest, expected] : cases) {
     std::string error;
@@ -4074,6 +4080,53 @@ TEST_F(PluginsTest, AStatusScriptThatKeepsTheMenuOpenIsWaitedFor) {
   client_commands::plugin_override_t close;
   close.close_menu = true;
   EXPECT_EQ(waits({{"p/status_open", close}, {"p/status_closes", keep_open}}), (std::vector<bool> {false, true, false, false}));
+}
+
+TEST_F(PluginsTest, AMuteFileMutesTheStreamsAudio) {
+  write_plugin(builtin_dir, "p", {
+                                   {"id", "p"},
+                                   {"mute_stream_file", "mute.json"},
+                                   {"client_commands", json::parse(R"([
+                                     {"id": "toggle", "script": "toggle.ps1"},
+                                     {"id": "keys", "steps": [[27]]}
+                                   ])")},
+                                 });
+  write_plugin(builtin_dir, "q", {{"id", "q"}, {"client_commands", json::parse(R"([{"id": "run", "script": "run.ps1"}])")}});
+  write_text(builtin_dir / "p" / "toggle.ps1", "exit 0\n");
+  write_text(builtin_dir / "q" / "run.ps1", "exit 0\n");
+  write_text(state_file, R"({"plugins":{"p":{"installed":true,"active":true},"q":{"installed":true,"active":true}}})");
+  plugins::load(paths());
+  const auto restore = util::fail_guard([]() {
+    audio::set_stream_muted(false);
+  });
+
+  // No file, or one that doesn't say muted
+  EXPECT_FALSE(plugins::stream_mute_requested());
+  for (const auto *content : {R"({"muted": false})", R"({"muted": "yes"})", R"([true])", "not json"}) {
+    write_text(data_dir / "p" / "mute.json", content);
+    EXPECT_FALSE(plugins::stream_mute_requested()) << content;
+  }
+
+  write_text(data_dir / "p" / "mute.json", R"({"muted": true})");
+  EXPECT_TRUE(plugins::stream_mute_requested());
+  plugins::refresh_stream_mute();
+  EXPECT_TRUE(audio::stream_muted());
+
+  // Only a plugin that runs for streams
+  write_text(state_file, R"({"plugins":{"p":{"installed":true,"active":false},"q":{"installed":true,"active":true}}})");
+  plugins::load(paths());
+  EXPECT_FALSE(plugins::stream_mute_requested());
+  plugins::refresh_stream_mute();
+  EXPECT_FALSE(audio::stream_muted());
+
+  // Its script commands are waited for, so the mute is read once they changed it; other plugins' aren't
+  write_text(state_file, R"({"plugins":{"p":{"installed":true,"active":true},"q":{"installed":true,"active":true}}})");
+  plugins::load(paths());
+  const auto offered = plugins::offered_client_commands({});
+  ASSERT_EQ(offered.size(), 2);
+  EXPECT_GT(offered[0].grouped.at(0).finish_wait, 0ms);
+  EXPECT_EQ(offered[0].grouped.at(1).finish_wait, 0ms);
+  EXPECT_EQ(offered[1].grouped.at(0).finish_wait, 0ms);
 }
 
 TEST_F(PluginsTest, TheClientsOfferUsesTheSavedOverrides) {

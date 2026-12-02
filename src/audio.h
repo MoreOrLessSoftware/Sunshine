@@ -10,6 +10,7 @@
 #include "utility.h"
 
 #include <bitset>
+#include <vector>
 
 namespace audio {
   /**
@@ -136,4 +137,28 @@ namespace audio {
    * @param ctx Native context object used by the operation or callback.
    */
   bool is_audio_ctx_sink_available(const audio_ctx_t &ctx);
+
+  /**
+   * @brief Mute or unmute the audio streamed to clients.
+   *
+   * While muted, clients get silence in place of what is captured, so their audio stays in step and comes back at
+   * once. The host's own playback is not affected.
+   *
+   * @param muted Whether to send silence.
+   */
+  void set_stream_muted(bool muted);
+
+  /**
+   * @brief Check whether the audio streamed to clients is muted.
+   *
+   * @return `true` while clients get silence (see `set_stream_muted()`).
+   */
+  bool stream_muted();
+
+  /**
+   * @brief Silence captured samples while the stream is muted.
+   *
+   * @param samples Samples captured for the stream, set to zero while it is muted.
+   */
+  void apply_stream_mute(std::vector<float> &samples);
 }  // namespace audio
