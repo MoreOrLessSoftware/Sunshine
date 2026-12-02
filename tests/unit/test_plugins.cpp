@@ -2253,6 +2253,61 @@ TEST_F(PluginsTest, PortStatusCommandsShowTheServicesLabelInClientMenus) {
   EXPECT_TRUE(commands.empty());  // no controller connected
 }
 
+TEST_F(PluginsTest, MenuOfferedAsksThePluginsService) {
+  reply_server_t service {{
+    json_reply(R"({"controllers": {"c0": 80}, "label": "Battery 80%"})"),
+    json_reply(R"({"hidden": false})"),
+    json_reply(R"({"hidden": "yes"})"),
+    json_reply(R"({"hidden": true})"),
+    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    json_reply("[1, 2]"),
+    json_reply("not json"),
+  }};
+  write_panel_plugin(builtin_dir, "p", service.port);
+  plugins::load(paths());
+
+  EXPECT_TRUE(plugins::menu_offered("p", "/_battery"));
+  EXPECT_TRUE(plugins::menu_offered("p", "/_battery"));
+  EXPECT_TRUE(plugins::menu_offered("p", "/_battery"));  // a hidden that isn't a boolean is ignored
+  EXPECT_FALSE(plugins::menu_offered("p", "/_battery"));
+  // No usable answer: the service can't run the commands either
+  EXPECT_FALSE(plugins::menu_offered("p", "/_battery"));  // 404
+  EXPECT_FALSE(plugins::menu_offered("p", "/_battery"));  // not an object
+  EXPECT_FALSE(plugins::menu_offered("p", "/_battery"));  // not JSON
+  EXPECT_FALSE(plugins::menu_offered("missing", "/_battery"));
+  const auto requests = service.received();
+  ASSERT_EQ(requests.size(), 7);
+  EXPECT_TRUE(requests[0].starts_with("GET /_battery HTTP/1.1")) << requests[0];
+}
+
+TEST_F(PluginsTest, AMenuStatusOffersThePluginsCommandsOnlyWhileItsServiceSaysSo) {
+  reply_server_t service {{
+    json_reply(R"({"label": "Battery 80%"})"),
+    json_reply(R"({"hidden": true})"),
+  }};
+  const auto dir = write_panel_plugin(builtin_dir, "p", service.port);
+  auto manifest = manifest_with_panel("p", service.port);
+  manifest["menu_status"] = "/_battery";
+  manifest["client_commands"] = json::parse(R"([{"id": "top", "top_level": true, "steps": [[27]]}, {"id": "esc", "steps": [[27]]}])");
+  write_text(dir / "plugin.json", manifest.dump(2));
+  write_text(state_file, R"({"plugins":{"p":{"installed":true,"active":true}}})");
+  plugins::load(paths());
+  EXPECT_EQ(plugins::offered_client_commands({}).at(0).menu_status, "/_battery");
+  client_commands::set_file_for_testing(root / "client_commands.json");
+
+  // A controller is connected: the plugin's group and its top-level command are offered
+  auto offer = client_commands::current_offer();
+  ASSERT_EQ(offer.groups.size(), 1);
+  EXPECT_EQ(offer.groups[0].commands.size(), 1);
+  EXPECT_TRUE(client_commands::find(offer, "plugin:p/top"));
+
+  // None is: nothing of the plugin's is
+  offer = client_commands::current_offer();
+  EXPECT_TRUE(offer.groups.empty());
+  EXPECT_FALSE(client_commands::find(offer, "plugin:p/top"));
+  EXPECT_EQ(service.received().size(), 2);
+}
+
 TEST_F(PluginsTest, PortPostSendsTheBodyAndReportsWhatTheServiceRefuses) {
   reply_server_t service {{
     json_reply(R"({"volume": 0.8})"),
@@ -2691,6 +2746,8 @@ TEST_F(PluginsTest, InvalidClientCommandsAreRejected) {
     {R"({"id":"p","client_commands":[{"id":"a","label":5,"script":"exists.ps1"}]})", "'label' must be a string"},
     {R"({"id":"p","icon":5})", "'icon' must be a string"},
     {R"({"id":"p","menu_label":5})", "'menu_label' must be a string"},
+    {R"({"id":"p","menu_status":5})", "'menu_status' must be a string"},
+    {R"({"id":"p","menu_status":"/_battery"})", "'menu_status' must be a path starting with '/' on the plugin's panel port"},
     {R"({"id":"p","mute_stream_file":5})", "'mute_stream_file' must be a string"},
     {R"({"id":"p","mute_stream_file":"../mute.json"})", "'mute_stream_file' must be a file name"},
     {R"({"id":"p","mute_stream_file":"sub\\mute.json"})", "'mute_stream_file' must be a file name"},

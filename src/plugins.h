@@ -225,6 +225,7 @@ namespace plugins {
     std::vector<client_command_t> client_commands;  ///< Commands added to clients' overlay menus.
     std::string icon;  ///< Icon of the plugin's group in clients' overlay menus, or empty for the clients' default.
     std::string menu_label;  ///< Label of the plugin's group in clients' overlay menus, or empty for its name.
+    std::string menu_status;  ///< Path on the plugin's panel port asked as a client's menu opens: its client commands are offered only while the answer doesn't set `hidden`, or empty to always offer them.
     std::string mute_stream_file;  ///< JSON file in the plugin's data directory whose `muted` mutes the audio streamed to clients while it is `true`, or empty for none.
     std::string config_section;  ///< Page of the web UI's configuration the plugin's settings appear under while it is on, `input` or `video`, or empty for the configuration's Plugins section.
     std::optional<panel_t> panel;  ///< Page shown on the plugin's card.
@@ -749,6 +750,7 @@ namespace plugins {
     std::string id;  ///< Plugin ID.
     std::string name;  ///< Label of the plugin's group: its `menu_label`, or else its name.
     std::string icon;  ///< Icon of the plugin's group.
+    std::string menu_status;  ///< The manifest's `menu_status`: whether to offer the commands at all (see `menu_offered()`).
     std::vector<client_commands::command_t> grouped;  ///< Commands shown in the plugin's group.
     std::vector<client_commands::command_t> top_level;  ///< Commands shown with the menu's own commands.
   };
@@ -1005,6 +1007,19 @@ namespace plugins {
    * @return The label, icon and visibility the service answered with, or nothing to change when it can't be read.
    */
   client_commands::action_display_t port_status(const std::vector<std::string> &args);
+
+  /**
+   * @brief Whether a plugin's service wants its client commands offered right now (its manifest's `menu_status`).
+   *
+   * GETs the path from the plugin's panel port, waiting at most `PORT_STATUS_TIMEOUT_MS`. A service that doesn't
+   * answer, answers with an error, or answers anything but a JSON object can't run the commands either, so they
+   * aren't offered then.
+   *
+   * @param id Plugin ID.
+   * @param path Path to GET, such as `/_battery`.
+   * @return `false` when the commands are hidden: the answer sets `hidden` to `true`, or there is no usable answer.
+   */
+  bool menu_offered(const std::string &id, const std::string &path);
 
   /**
    * @brief POST a JSON body to a plugin's panel port, like `proxy_get()` but for a plugin's own client commands.

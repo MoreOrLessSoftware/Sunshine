@@ -1006,6 +1006,10 @@ namespace client_commands {
     run_context_t action_context;
     action_context.client_uuid = client_uuid;
     for (auto &plugin : plugins::offered_client_commands(excluded_plugins, load_plugin_overrides(file()), plugin_options, client_uuid)) {
+      // A plugin whose service says its commands can't do anything now (no controller connected, say) offers none
+      if (!plugin.menu_status.empty() && !plugins::menu_offered(plugin.id, plugin.menu_status)) {
+        continue;
+      }
       apply_action_status(plugin.top_level, action_context);
       apply_action_status(plugin.grouped, action_context);
       for (auto &command : plugin.top_level) {

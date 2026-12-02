@@ -1577,6 +1577,13 @@ namespace plugins {
         return std::nullopt;
       }
     }
+    if (!read_string(node, "menu_status", manifest.menu_status, error)) {
+      return std::nullopt;
+    }
+    if (!manifest.menu_status.empty() && (!manifest.menu_status.starts_with('/') || !manifest.panel || manifest.panel->port == 0)) {
+      error = "'menu_status' must be a path starting with '/' on the plugin's panel port";
+      return std::nullopt;
+    }
 
     return manifest;
   }
@@ -2910,7 +2917,7 @@ namespace plugins {
         continue;
       }
 
-      offered_commands_t plugin {manifest.id, manifest.menu_label.empty() ? manifest.name : manifest.menu_label, manifest.icon, {}, {}};
+      offered_commands_t plugin {manifest.id, manifest.menu_label.empty() ? manifest.name : manifest.menu_label, manifest.icon, manifest.menu_status, {}, {}};
       const auto data_dir = plugin_data_dir(reg.paths, manifest.id);
       const auto env = script_env(manifest, stream_options(reg, manifest, app_overrides, client_uuid), reg.paths);
       for (const auto &source : manifest.client_commands) {
@@ -4134,6 +4141,26 @@ namespace plugins {
       display.icon = it->get<std::string>();
     }
     return display;
+  }
+
+  bool menu_offered(const std::string &id, const std::string &path) {
+    proxy_response_t response;
+    std::string error;
+    if (proxy_get(id, path, response, error, PORT_STATUS_TIMEOUT_MS) != result_e::ok) {
+      BOOST_LOG(debug) << "Not offering the client commands of plugin ["sv << id << "]: "sv << error;
+      return false;
+    }
+    if (response.status != 200) {
+      BOOST_LOG(debug) << "Not offering the client commands of plugin ["sv << id << "]: HTTP "sv << response.status;
+      return false;
+    }
+    const auto status = json::parse(response.body, nullptr, false);
+    if (!status.is_object()) {
+      BOOST_LOG(debug) << "Not offering the client commands of plugin ["sv << id << "]: its menu status isn't a JSON object"sv;
+      return false;
+    }
+    const auto it = status.find("hidden");
+    return it == status.end() || !it->is_boolean() || !it->get<bool>();
   }
 
   void set_change_callback(std::function<void()> callback) {
