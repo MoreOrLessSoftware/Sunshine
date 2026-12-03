@@ -113,7 +113,7 @@
         <p>{{ $t('troubleshooting.traces_desc') }}</p>
         <p v-if="traces.length === 0" class="text-muted mb-0">{{ $t('troubleshooting.traces_none') }}</p>
         <div class="list-group" v-else>
-          <div class="list-group-item px-2 py-2" v-for="trace in traces" :key="trace.name">
+          <div class="list-group-item px-2 py-2" :class="{ 'list-group-item-danger': selectedTraces.includes(trace.name) }" v-for="trace in traces" :key="trace.name">
             <div class="d-flex align-items-center gap-3">
               <div class="flex-grow-1">
                 <!-- When, who and what -->
@@ -153,7 +153,9 @@
                 <a class="btn btn-sm btn-outline-primary" :href="'./api/traces/' + trace.name + '/zip'" :title="$t('troubleshooting.traces_download')">
                   <download :size="16" class="icon"></download>
                 </a>
-                <button class="btn btn-sm btn-outline-danger" @click="deleteTrace(trace)" :title="$t('troubleshooting.traces_delete')">
+                <button class="btn btn-sm" :class="selectedTraces.includes(trace.name) ? 'btn-danger' : 'btn-outline-danger'"
+                        :aria-pressed="selectedTraces.includes(trace.name)" :disabled="deletingTraces" @click="toggleTraceSelected(trace, $event)"
+                        :title="$t('troubleshooting.traces_select_delete')">
                   <trash-2 :size="16" class="icon"></trash-2>
                 </button>
               </div>
@@ -206,6 +208,19 @@
             </div>
           </div>
         </div>
+        <!-- Pinned while traces are selected, so it stays in reach while scrolling through them -->
+        <div class="trace-delete-bar" v-if="selectedTraces.length" role="region" :aria-label="$t('troubleshooting.traces_delete')">
+          <div class="card shadow-lg border-danger bg-danger-subtle">
+            <div class="card-body d-flex flex-wrap align-items-center gap-3 py-2">
+              <span class="flex-grow-1 fw-semibold text-danger-emphasis">{{ $t('troubleshooting.traces_delete_confirm', { count: selectedTraces.length }, selectedTraces.length) }}</span>
+              <button class="btn btn-sm btn-secondary" :disabled="deletingTraces" @click="selectedTraces = []">{{ $t('_common.cancel') }}</button>
+              <button class="btn btn-sm btn-danger" :disabled="deletingTraces" @click="deleteSelectedTraces">
+                <trash-2 :size="16" class="icon"></trash-2>
+                {{ $t('troubleshooting.traces_delete') }}
+              </button>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
     <!-- Logs -->
@@ -248,6 +263,8 @@
         </div>
       </div>
     </div>
+    <!-- Room below the page, so the delete bar never covers the last trace -->
+    <div class="trace-delete-bar-spacer" v-if="selectedTraces.length"></div>
   </div>
 
   <script type="module">
@@ -307,6 +324,8 @@
           traces: [],
           expandedTrace: null,
           rerunning: [],
+          selectedTraces: [],
+          deletingTraces: false,
           logFilter: null,
           logInterval: null,
           portalResetPressed: false,
@@ -458,6 +477,8 @@
             .then((r) => r.json())
             .then((r) => {
               this.traces = r.traces || [];
+              // Forget selections whose traces are gone, such as ones the newest sessions pushed out
+              this.selectedTraces = this.selectedTraces.filter((name) => this.traces.some((trace) => trace.name === name));
             });
         },
         rerunPlugins(trace) {
@@ -479,16 +500,42 @@
             }, 60000);
           });
         },
-        deleteTrace(trace) {
-          if (!window.confirm(this.$t('troubleshooting.traces_delete_confirm', { name: trace.name }))) {
+        toggleTraceSelected(trace, event) {
+          if (this.selectedTraces.includes(trace.name)) {
+            this.selectedTraces = this.selectedTraces.filter((name) => name !== trace.name);
             return;
           }
-          apiFetch("./api/traces/" + trace.name, {
-            method: "DELETE",
-            headers: {
-              "Content-Type": "application/json"
-            },
-          }).then(() => this.refreshTraces());
+          const added = [trace.name];
+          if (event?.shiftKey) {
+            // Also select the unselected traces above this one, up to the nearest selected one or the top
+            for (let index = this.traces.findIndex((t) => t.name === trace.name) - 1; index >= 0; index--) {
+              const name = this.traces[index].name;
+              if (this.selectedTraces.includes(name)) {
+                break;
+              }
+              added.push(name);
+            }
+            // Shift-click also selects text in between in some browsers
+            window.getSelection()?.removeAllRanges();
+          }
+          this.selectedTraces = [...this.selectedTraces, ...added];
+        },
+        async deleteSelectedTraces() {
+          this.deletingTraces = true;
+          try {
+            for (const name of this.selectedTraces) {
+              await apiFetch("./api/traces/" + name, {
+                method: "DELETE",
+                headers: {
+                  "Content-Type": "application/json"
+                },
+              });
+            }
+            this.selectedTraces = [];
+          } finally {
+            this.deletingTraces = false;
+            this.refreshTraces();
+          }
         },
         traceStarted(trace) {
           // To the second: the milliseconds are in session.json

@@ -3091,3 +3091,21 @@ p {
     gap: 0.35rem;
 }
 
+/* Delete bar on the Troubleshooting page, pinned to the bottom while session traces are selected.
+   The spacer gives the page room below its content so the bar never covers the last trace. */
+.trace-delete-bar {
+    position: fixed;
+    left: 50%;
+    bottom: var(--spacing-lg);
+    transform: translateX(-50%);
+    width: min(40rem, calc(100vw - 2 * var(--spacing-lg)));
+    z-index: 1030;
+}
+
+.trace-delete-bar .card {
+    border-width: 2px;
+}
+
+.trace-delete-bar-spacer {
+    height: 5rem;
+}
