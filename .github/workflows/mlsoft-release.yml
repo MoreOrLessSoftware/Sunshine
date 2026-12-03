@@ -27,7 +27,9 @@ jobs:
       run:
         shell: msys2 {0}
     env:
-      PYROWAVE_COMMIT: 7fe0e2667cd3076b8b2bf04bcb80bc8d691b800b
+      # The mlsoft branch of the fork: upstream plus encoder rate-control and bug fixes
+      PYROWAVE_REPO: https://github.com/MoreOrLessSoftware/pyrowave
+      PYROWAVE_COMMIT: a19c26ad8f1f2f9e2a65f0c95edbd2c9c7214dff
 
     steps:
       - name: Checkout
@@ -83,7 +85,7 @@ jobs:
         run: |
           set -e
           cd ..
-          git clone https://github.com/Themaister/pyrowave
+          git clone "$PYROWAVE_REPO" pyrowave
           cd pyrowave
           git checkout "$PYROWAVE_COMMIT"
           ./checkout_granite.sh
