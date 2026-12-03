@@ -19,7 +19,7 @@ Plugins automate the setup you would otherwise do with preparation commands. Eac
 
 Bundled plugins:
 
-- **Virtual Display (using SudoVDA)**: a virtual monitor matching the client's resolution and frame rate, optionally at a multiple of it (the default is 4x), shared or per client, with 10-bit SDR and an option to stream on a new Windows desktop.
+- **Virtual Display (using SudoVDA)**: a virtual monitor matching the client's resolution and frame rate, optionally at a multiple of it, shared or per client, with 10-bit SDR and an option to stream on a new Windows desktop.
 - **Display Manager**: sets a physical display to the client's resolution and refresh rate while it streams, and restores your layout afterwards.
 - **HDR Control**: sets HDR monitor calibration profiles and HDR mode per-client/per-app, adds a *Toggle HDR* client command.
 - **RTSS Frame Limit**: caps games at the client's frame rate through RivaTuner.

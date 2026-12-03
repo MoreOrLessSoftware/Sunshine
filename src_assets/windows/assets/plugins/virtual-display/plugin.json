@@ -25,7 +25,7 @@
       "type": "boolean",
       "label": "Turn off other displays",
       "description": "Turn off the physical displays while streaming. Either way the virtual display becomes the primary display, since that is the display Sunshine streams.",
-      "default": true
+      "default": false
     },
     {
       "id": "new_desktop",
@@ -46,7 +46,7 @@
       "type": "boolean",
       "label": "10-bit SDR",
       "description": "Make the virtual display 10-bit in SDR mode instead of 8-bit, and turn on Auto Color Management for it at the start of each stream so the desktop is captured in more than 8 bits. Saving a change reloads the driver, so end any stream first. This is a driver-wide setting, so it also affects Apollo if it is installed.",
-      "default": false,
+      "default": true,
       "apply": true
     },
     {
@@ -66,7 +66,7 @@
       "type": "number",
       "label": "Refresh rate multiplier",
       "description": "Run the virtual display at the client frame rate times this value. A higher refresh rate can lower latency. Use the RTSS Frame Limit plugin to keep games capped at the client frame rate.",
-      "default": 4,
+      "default": 1,
       "min": 1,
       "max": 8,
       "step": 1
