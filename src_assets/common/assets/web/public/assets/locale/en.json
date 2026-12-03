@@ -637,7 +637,7 @@
     "rec_virtual_display_all_apps": "Use for All Applications",
     "rec_virtual_display_all_apps_confirm": "Install the Virtual Display, V-Sync Toggle and RTSS Frame Limit plugins for every application, and add a Virtual Display application?",
     "rec_virtual_display_app_only": "Add a Virtual Display Application Only",
-    "rec_virtual_display_app_only_confirm": "Install the Virtual Display, V-Sync Toggle and RTSS Frame Limit plugins and add a Virtual Display application? Your other applications will be set to not use these plugins.",
+    "rec_virtual_display_app_only_confirm": "Install the Virtual Display, V-Sync Toggle and RTSS Frame Limit plugins and add a Virtual Display application? Your other applications won't use the plugins this turns on. Plugins that are already on stay on for them.",
     "rec_virtual_display_desc": "Stream on a virtual display that matches each client's resolution and refresh rate, so your physical monitor doesn't limit the stream. This installs the Virtual Display, V-Sync Toggle and RTSS Frame Limit plugins and adds a Virtual Display application.",
     "rec_virtual_display_done_all_apps": "Virtual displays are on for every application, and the Virtual Display application was added.",
     "rec_virtual_display_done_app_only": "The Virtual Display application was added. Your other applications stream on your physical display as before.",

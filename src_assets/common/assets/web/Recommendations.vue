@@ -468,7 +468,8 @@ export default {
     /**
      * Turn on virtual displays: set up the virtual display, V-Sync and RTSS plugins and add a Virtual Display
      * application. Plugins run for every application, so when `allApps` is false every other application opts out
-     * of them, leaving virtual displays to the new application.
+     * of the ones this turns on, leaving virtual displays to the new application. Plugins that were already on keep
+     * running for the applications that use them.
      *
      * @param {boolean} allApps Whether every application streams on a virtual display.
      */
@@ -486,7 +487,12 @@ export default {
       this.busy = allApps ? 'virtual_display_all' : 'virtual_display_app';
       const failures = [];
       try {
-        await this.loadPlugins();
+        const before = await this.loadPlugins();
+        const alreadyOn = new Set(VIRTUAL_DISPLAY_PLUGINS.filter((id) => {
+          const plugin = before.find((p) => p.id === id);
+          return plugin && plugin.installed && plugin.active && !plugin.needs_reinstall;
+        }));
+        const turnedOn = VIRTUAL_DISPLAY_PLUGINS.filter((id) => !alreadyOn.has(id));
         for (const id of VIRTUAL_DISPLAY_PLUGINS) {
           const plugin = this.plugins.find((p) => p.id === id);
           let error;
@@ -530,7 +536,7 @@ export default {
           if (app.name === VIRTUAL_DISPLAY_APP) {
             excluded = [...new Set([...saved.filter((id) => !VIRTUAL_DISPLAY_PLUGINS.includes(id)), ...otherDisplays])];
           } else if (!allApps) {
-            excluded = [...new Set([...saved, ...VIRTUAL_DISPLAY_PLUGINS])];
+            excluded = [...new Set([...saved, ...turnedOn])];
           } else if (autoExcluded.includes(app.name)) {
             excluded = [...new Set([...saved.filter((id) => id !== 'virtual-display'), ...otherDisplays])];
           } else {
