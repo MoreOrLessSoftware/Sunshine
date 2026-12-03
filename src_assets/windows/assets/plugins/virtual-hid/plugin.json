@@ -7,9 +7,9 @@
   "author": "Sunshine",
   "homepage": "https://github.com/LizardByte/libvirtualhid",
   "order": 60,
+  "user_writable": ["."],
   "config_section": "input",
   "scripts": {
-    "install": "install.ps1",
     "status": "status.ps1"
   },
   "panel": {

@@ -69,6 +69,17 @@ namespace args {
    */
   int version();
 
+  /**
+   * @brief Uninstall the plugins that ask to be uninstalled with Sunshine, such as those that installed a driver.
+   * This function is typically called by the uninstaller.
+   * @examples
+   * uninstall_plugins();
+   * @examples_end
+   *
+   * @return 0 when every such plugin was uninstalled, or there were none; 1 otherwise.
+   */
+  int uninstall_plugins();
+
 #ifdef _WIN32
   /**
    * @brief Restore global NVIDIA control panel settings.

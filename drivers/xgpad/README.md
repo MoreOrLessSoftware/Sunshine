@@ -22,7 +22,6 @@ reports with the driver through shared memory (`xgpad_shared.h`).
 | `xgpad_shared.h` | Shared-memory contract with Sunshine (`src/platform/windows/xgpad.cpp`) |
 | `build.ps1` | Builds and signs the package with MSVC and the NuGet WDK (cached in `.wdk/`) |
 | `src_assets/windows/assets/plugins/xgpad/` | The xgpad plugin: installing it installs the driver, uninstalling it removes the driver (`xgpad-driver.ps1`) |
-| `scripts/uninstall-xgpad-driver.bat` | Removes the driver when Sunshine is uninstalled |
 | `install-test.ps1` | Developer install/uninstall of a test build |
 | `tools/xgpctl.cpp`, `tools/xgpdiag.cpp` | Test producer and shared-memory counter monitor |
 

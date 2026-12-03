@@ -7,6 +7,7 @@
 #include "../zip_test_utils.h"
 
 // standard includes
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -37,6 +38,13 @@
 #include <src/process.h>
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
   #include <src/system_tray.h>
+#endif
+#ifdef _WIN32
+  // clang-format off
+  // after boost/asio.h, which needs winsock2.h first; windows.h must come before aclapi.h
+  #include <windows.h>
+  #include <aclapi.h>
+  // clang-format on
 #endif
 
 namespace fs = std::filesystem;
@@ -99,6 +107,86 @@ namespace {
     return nullptr;
   }
 
+#ifdef _WIN32
+  /**
+   * @brief Read a file's DACL.
+   *
+   * @param path File or folder.
+   * @param descriptor Receives the security descriptor to free with LocalFree().
+   * @return The DACL, or `nullptr` when it couldn't be read.
+   */
+  PACL read_dacl(const fs::path &path, PSECURITY_DESCRIPTOR &descriptor) {
+    PACL dacl = nullptr;
+    descriptor = nullptr;
+    if (GetNamedSecurityInfoW(path.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &dacl, nullptr, &descriptor) != ERROR_SUCCESS) {
+      return nullptr;
+    }
+    return dacl;
+  }
+
+  /**
+   * @brief Return the Users group's SID.
+   *
+   * @param buffer Receives the SID.
+   * @return The SID in `buffer`.
+   */
+  PSID users_sid(std::array<BYTE, SECURITY_MAX_SID_SIZE> &buffer) {
+    DWORD size = static_cast<DWORD>(buffer.size());
+    CreateWellKnownSid(WinBuiltinUsersSid, nullptr, buffer.data(), &size);
+    return buffer.data();
+  }
+
+  /**
+   * @brief Check whether the Users group can modify a file, from allow ACEs of its own or inherited ones.
+   *
+   * @param path File or folder.
+   * @return `true` when an ACE that applies to it grants the Users group write and delete access.
+   */
+  bool users_can_modify(const fs::path &path) {
+    std::array<BYTE, SECURITY_MAX_SID_SIZE> sid_buffer {};
+    const auto users = users_sid(sid_buffer);
+    PSECURITY_DESCRIPTOR descriptor;
+    const auto dacl = read_dacl(path, descriptor);
+    bool result = false;
+    for (DWORD i = 0; dacl && i < dacl->AceCount; ++i) {
+      void *ace = nullptr;
+      if (GetAce(dacl, i, &ace) && static_cast<ACE_HEADER *>(ace)->AceType == ACCESS_ALLOWED_ACE_TYPE && !(static_cast<ACE_HEADER *>(ace)->AceFlags & INHERIT_ONLY_ACE)) {
+        const auto *allowed = static_cast<ACCESS_ALLOWED_ACE *>(ace);
+        const DWORD needed = FILE_GENERIC_WRITE | DELETE;
+        if ((allowed->Mask & needed) == needed && EqualSid(const_cast<DWORD *>(&allowed->SidStart), users)) {
+          result = true;
+        }
+      }
+    }
+    LocalFree(descriptor);
+    return result;
+  }
+
+  /**
+   * @brief Count the Users group's ACEs that aren't inherited.
+   *
+   * @param path File or folder.
+   * @return Number of explicit ACEs for the Users group.
+   */
+  int explicit_users_aces(const fs::path &path) {
+    std::array<BYTE, SECURITY_MAX_SID_SIZE> sid_buffer {};
+    const auto users = users_sid(sid_buffer);
+    PSECURITY_DESCRIPTOR descriptor;
+    const auto dacl = read_dacl(path, descriptor);
+    int count = 0;
+    for (DWORD i = 0; dacl && i < dacl->AceCount; ++i) {
+      void *ace = nullptr;
+      if (GetAce(dacl, i, &ace) && !(static_cast<ACE_HEADER *>(ace)->AceFlags & INHERITED_ACE) &&
+          static_cast<ACE_HEADER *>(ace)->AceType == ACCESS_ALLOWED_ACE_TYPE &&
+          EqualSid(const_cast<DWORD *>(&static_cast<ACCESS_ALLOWED_ACE *>(ace)->SidStart), users)) {
+        ++count;
+      }
+    }
+    LocalFree(descriptor);
+    return count;
+  }
+#endif
+
   /**
    * @brief A manifest with every script and an option of each type.
    *
@@ -123,6 +211,7 @@ namespace {
       {"idle_only", true},
       {"restart_after_change", true},
       {"default_active", true},
+      {"uninstall_with_sunshine", true},
       {"config_section", "video"},
       {"scripts", {{"install", "install.ps1"}, {"uninstall", "uninstall.ps1"}, {"do", "do.ps1"}, {"undo", "undo.ps1"}, {"status", "status.ps1"}}},
       {"options", json::array({
@@ -177,11 +266,20 @@ protected:
     fs::create_directories(builtin_dir);
     fs::create_directories(custom_dir);
 
-    plugins::set_script_runner_for_testing([this](const std::string &command, bool elevated, const std::map<std::string, std::string> &env, const fs::path &working_dir, const fs::path &log_file, std::stop_token) {
+    plugins::set_script_runner_for_testing(recorder());
+  }
+
+  /**
+   * @brief Return a script runner that records its calls in `calls` and returns `runner_exit_code`.
+   *
+   * @return The runner.
+   */
+  plugins::script_runner_t recorder() {
+    return [this](const std::string &command, bool elevated, const std::map<std::string, std::string> &env, const fs::path &working_dir, const fs::path &log_file, std::stop_token) {
       std::scoped_lock lock {calls_mutex};
       calls.push_back({command, elevated, env, working_dir, log_file});
       return runner_exit_code;
-    });
+    };
   }
 
   void TearDown() override {
@@ -270,12 +368,21 @@ TEST_F(PluginsTest, ParseManifestAppliesDefaults) {
   EXPECT_FALSE(manifest->idle_only);
   EXPECT_FALSE(manifest->restart_after_change);
   EXPECT_FALSE(manifest->default_active);
+  EXPECT_FALSE(manifest->uninstall_with_sunshine);
   EXPECT_TRUE(manifest->config_section.empty());
   EXPECT_TRUE(manifest->scripts.status.empty());
   EXPECT_TRUE(manifest->builtin);
   EXPECT_EQ(manifest->dir, builtin_dir);
   EXPECT_TRUE(manifest->scripts.install.empty());
   EXPECT_TRUE(manifest->options.empty());
+  EXPECT_TRUE(manifest->user_writable.empty());
+}
+
+TEST_F(PluginsTest, ParseManifestReadsUserWritableFolders) {
+  std::string error;
+  const auto manifest = plugins::parse_manifest({{"id", "p"}, {"user_writable", json::array({".", "session-trace", "cache/images_1.x"})}}, builtin_dir, true, error);
+  ASSERT_TRUE(manifest) << error;
+  EXPECT_EQ(manifest->user_writable, (std::vector<std::string> {".", "session-trace", "cache/images_1.x"}));
 }
 
 TEST_F(PluginsTest, ParseManifestReadsEveryField) {
@@ -297,6 +404,7 @@ TEST_F(PluginsTest, ParseManifestReadsEveryField) {
   EXPECT_TRUE(manifest->idle_only);
   EXPECT_TRUE(manifest->restart_after_change);
   EXPECT_TRUE(manifest->default_active);
+  EXPECT_TRUE(manifest->uninstall_with_sunshine);
   EXPECT_EQ(manifest->config_section, "video");
   EXPECT_EQ(manifest->scripts.status, "status.ps1");
   EXPECT_FALSE(manifest->builtin);
@@ -385,7 +493,19 @@ INSTANTIATE_TEST_SUITE_P(
     invalid_manifest_t {"ManagesDisplayNotBoolean", R"({"id":"p","manages_display":1})", "'manages_display' must be a boolean"},
     invalid_manifest_t {"IdleOnlyNotBoolean", R"({"id":"p","idle_only":"yes"})", "'idle_only' must be a boolean"},
     invalid_manifest_t {"RestartAfterChangeNotBoolean", R"({"id":"p","restart_after_change":1})", "'restart_after_change' must be a boolean"},
+    invalid_manifest_t {"UninstallWithSunshineNotBoolean", R"({"id":"p","uninstall_with_sunshine":"yes"})", "'uninstall_with_sunshine' must be a boolean"},
     invalid_manifest_t {"DefaultActiveNotBoolean", R"({"id":"p","default_active":1})", "'default_active' must be a boolean"},
+    invalid_manifest_t {"UserWritableNotArray", R"({"id":"p","user_writable":"."})", "'user_writable' must be an array"},
+    invalid_manifest_t {"UserWritableNotString", R"({"id":"p","user_writable":[1]})", "each 'user_writable' entry must be"},
+    invalid_manifest_t {"UserWritableEmpty", R"({"id":"p","user_writable":[""]})", "each 'user_writable' entry must be"},
+    invalid_manifest_t {"UserWritableParent", R"({"id":"p","user_writable":[".."]})", "each 'user_writable' entry must be"},
+    invalid_manifest_t {"UserWritableTraversal", R"({"id":"p","user_writable":["a/../../b"]})", "each 'user_writable' entry must be"},
+    invalid_manifest_t {"UserWritableHidden", R"({"id":"p","user_writable":[".choices"]})", "each 'user_writable' entry must be"},
+    invalid_manifest_t {"UserWritableAbsolute", R"({"id":"p","user_writable":["/data"]})", "each 'user_writable' entry must be"},
+    invalid_manifest_t {"UserWritableTrailingSlash", R"({"id":"p","user_writable":["data/"]})", "each 'user_writable' entry must be"},
+    invalid_manifest_t {"UserWritableBackslash", R"({"id":"p","user_writable":["a\b"]})", "each 'user_writable' entry must be"},
+    invalid_manifest_t {"UserWritableDrive", R"({"id":"p","user_writable":["C:data"]})", "each 'user_writable' entry must be"},
+    invalid_manifest_t {"UserWritableTooLong", R"({"id":"p","user_writable":["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]})", "each 'user_writable' entry must be"},
     invalid_manifest_t {"ConfigSectionNotString", R"({"id":"p","config_section":1})", "'config_section' must be a string"},
     invalid_manifest_t {"ConfigSectionUnknown", R"({"id":"p","config_section":"general"})", "'config_section' must be \"input\" or \"video\""},
     invalid_manifest_t {"StatusScriptMissing", R"({"id":"p","scripts":{"status":"missing.ps1"}})", "script 'missing.ps1' does not exist"},
@@ -3329,6 +3449,7 @@ TEST(PluginsBundledTest, LatencyTestManifestIsValid) {
   auto manifest = plugins::parse_manifest(json::parse(read_text(dir / "plugin.json")), dir, true, error);
   ASSERT_TRUE(manifest) << error;
   EXPECT_EQ(manifest->id, "latency-test");
+  EXPECT_EQ(manifest->user_writable, std::vector<std::string> {"session-trace"});  // The session trace script writes there, and only there
   ASSERT_EQ(manifest->actions.size(), 1);
   EXPECT_EQ(manifest->actions[0].script, "launch.ps1");
   ASSERT_EQ(manifest->client_commands.size(), 2);
@@ -3344,6 +3465,7 @@ TEST(PluginsBundledTest, XgpadManifestIsValid) {
   ASSERT_TRUE(manifest) << error;
   EXPECT_EQ(manifest->id, "xgpad");
   EXPECT_TRUE(manifest->idle_only);  // A stream may be using the driver
+  EXPECT_TRUE(manifest->uninstall_with_sunshine);  // Uninstalling Sunshine removes the driver
   EXPECT_EQ(manifest->scripts.install, "install.ps1");
   EXPECT_EQ(manifest->scripts.uninstall, "uninstall.ps1");
   EXPECT_TRUE(manifest->scripts.do_script.empty());  // It only installs the driver; nothing runs for streams
@@ -3376,7 +3498,8 @@ TEST(PluginsBundledTest, VirtualHidManifestIsValid) {
   EXPECT_EQ(manifest->id, "virtual-hid");
   EXPECT_FALSE(manifest->default_active);  // The home page recommends it to those who have the driver
   EXPECT_EQ(manifest->scripts.status, "status.ps1");
-  EXPECT_EQ(manifest->scripts.install, "install.ps1");  // Lets the status script write to the data folder
+  EXPECT_TRUE(manifest->scripts.install.empty());
+  EXPECT_EQ(manifest->user_writable, std::vector<std::string> {"."});  // The status script writes to the data folder
   EXPECT_FALSE(plugins::per_stream(*manifest));
   ASSERT_TRUE(manifest->panel);
   EXPECT_EQ(manifest->panel->port, 0);  // The panel only calls Sunshine's own API
@@ -3394,6 +3517,7 @@ TEST(PluginsBundledTest, HdrControlManifestIsValid) {
   auto manifest = plugins::parse_manifest(json::parse(read_text(dir / "plugin.json")), dir, true, error);
   ASSERT_TRUE(manifest) << error;
   EXPECT_EQ(manifest->id, "hdr-control");
+  EXPECT_EQ(manifest->user_writable, std::vector<std::string> {"."});  // The scripts run as the signed-in user write to the data folder
   EXPECT_FALSE(manifest->elevated);  // Color profile settings belong to the signed-in user
   EXPECT_FALSE(manifest->scripts.connect_script.empty());
   ASSERT_EQ(manifest->options.size(), 4);
@@ -3425,6 +3549,7 @@ TEST(PluginsBundledTest, DisplayManagerManifestIsValid) {
   auto manifest = plugins::parse_manifest(json::parse(read_text(dir / "plugin.json")), dir, true, error);
   ASSERT_TRUE(manifest) << error;
   EXPECT_EQ(manifest->id, "display-manager");
+  EXPECT_EQ(manifest->user_writable, std::vector<std::string> {"."});  // The scripts run as the signed-in user write to the data folder
   EXPECT_FALSE(manifest->elevated);  // Display settings belong to the signed-in user's session
   EXPECT_TRUE(manifest->manages_display);  // Sunshine's own display device configuration would undo its changes
   EXPECT_FALSE(manifest->scripts.undo_script.empty());
@@ -4287,6 +4412,174 @@ TEST_F(PluginsTest, LoadLeavesTheStateFileAloneWhenNothingIsRecorded) {
   write_text(state_file, saved);
   plugins::load(paths());
   EXPECT_EQ(read_text(state_file), saved);
+}
+
+TEST_F(PluginsTest, LoadPreparesTheUserWritableFoldersOfInstalledPlugins) {
+  auto manifest = full_manifest("p");
+  manifest["user_writable"] = json::array({".", "session-trace", "cache/images"});
+  write_plugin(builtin_dir, "p", manifest);
+  auto other = full_manifest("other");
+  other["user_writable"] = json::array({"session-trace"});
+  write_plugin(builtin_dir, "other", other);
+  write_text(state_file, R"({"plugins":{"p":{"installed":true,"installed_version":"1.2.3"},"other":{"installed":false}}})");
+  plugins::load(paths());
+
+  EXPECT_TRUE(fs::is_directory(data_dir / "p" / "session-trace"));
+  EXPECT_TRUE(fs::is_directory(data_dir / "p" / "cache" / "images"));
+  EXPECT_FALSE(fs::exists(data_dir / "other"));
+  EXPECT_TRUE(calls.empty());
+#ifdef _WIN32
+  EXPECT_TRUE(users_can_modify(data_dir / "p"));
+  EXPECT_TRUE(users_can_modify(data_dir / "p" / "session-trace"));
+#endif
+}
+
+TEST_F(PluginsTest, InstallPreparesTheUserWritableFoldersBeforeTheScriptRuns) {
+  auto manifest = full_manifest("p");
+  manifest["user_writable"] = json::array({"session-trace"});
+  write_plugin(builtin_dir, "p", manifest);
+  plugins::load(paths());
+  bool existed_during_script = false;
+  plugins::set_script_runner_for_testing([&](const std::string &, bool, const std::map<std::string, std::string> &, const fs::path &, const fs::path &, std::stop_token) {
+    existed_during_script = fs::is_directory(data_dir / "p" / "session-trace");
+    // Like an install script that replaces the folder, which drops its explicit access
+    fs::remove_all(data_dir / "p" / "session-trace");
+    fs::create_directories(data_dir / "p" / "session-trace");
+    return 0;
+  });
+
+  std::string error;
+  ASSERT_EQ(plugins::start_task("p", plugins::action_e::install, error), plugins::result_e::ok) << error;
+  plugins::wait_for_task();
+  EXPECT_TRUE(existed_during_script);
+#ifdef _WIN32
+  EXPECT_TRUE(users_can_modify(data_dir / "p" / "session-trace"));
+#endif
+}
+
+TEST_F(PluginsTest, PrepareUserWritableReportsFoldersItCannotCreate) {
+  std::string error;
+  auto manifest = plugins::parse_manifest({{"id", "p"}, {"user_writable", json::array({"blocked/inner", "fine"})}}, builtin_dir, true, error);
+  ASSERT_TRUE(manifest) << error;
+  write_text(data_dir / "p" / "blocked", "a file where the folder should be");
+
+  EXPECT_FALSE(plugins::prepare_user_writable(paths(), *manifest));
+  EXPECT_TRUE(fs::is_directory(data_dir / "p" / "fine"));
+}
+
+#ifdef _WIN32
+TEST_F(PluginsTest, GrantUsersModifyAddsTheAccessOnce) {
+  const auto dir = root / "granted";
+  fs::create_directories(dir);
+  EXPECT_FALSE(users_can_modify(dir));
+  EXPECT_EQ(explicit_users_aces(dir), 0);
+
+  std::string error;
+  ASSERT_TRUE(plugins::grant_users_modify(dir, error)) << error;
+  EXPECT_TRUE(users_can_modify(dir));
+  EXPECT_EQ(explicit_users_aces(dir), 1);
+
+  // Files created inside inherit it
+  write_text(dir / "inner" / "file.txt", "x");
+  EXPECT_TRUE(users_can_modify(dir / "inner" / "file.txt"));
+
+  ASSERT_TRUE(plugins::grant_users_modify(dir, error)) << error;
+  EXPECT_EQ(explicit_users_aces(dir), 1);
+}
+
+TEST_F(PluginsTest, GrantUsersModifyFailsForAMissingFolder) {
+  std::string error;
+  EXPECT_FALSE(plugins::grant_users_modify(root / "missing", error));
+  EXPECT_TRUE(error.contains("couldn't read the permissions")) << error;
+}
+#endif
+
+TEST_F(PluginsTest, UninstallWithSunshineUninstallsTheInstalledPluginsThatAskInReverseOrder) {
+  write_plugin(builtin_dir, "first", full_manifest("first", 50));
+  write_plugin(builtin_dir, "second", full_manifest("second", 100));
+  auto stays = full_manifest("stays", 75);
+  stays.erase("uninstall_with_sunshine");
+  write_plugin(builtin_dir, "stays", stays);
+  write_plugin(builtin_dir, "absent", full_manifest("absent", 60));
+  write_text(state_file, R"({"plugins":{"first":{"installed":true,"active":true,"installed_version":"1.2.3"},"second":{"installed":true,"installed_version":"1.2.3"},"stays":{"installed":true,"installed_version":"1.2.3"}}})");
+  write_text(data_dir / "first" / "file.txt", "x");
+
+  EXPECT_TRUE(plugins::uninstall_with_sunshine(paths(), recorder()));
+
+  ASSERT_EQ(calls.size(), 2);
+  EXPECT_TRUE(calls[0].command.contains("second")) << calls[0].command;
+  EXPECT_TRUE(calls[1].command.contains("first")) << calls[1].command;
+  EXPECT_TRUE(calls[0].command.contains("uninstall.ps1")) << calls[0].command;
+  const auto state = plugins::load_state(state_file);
+  EXPECT_FALSE(state.at("first").installed);
+  EXPECT_FALSE(state.at("second").installed);
+  EXPECT_TRUE(state.at("stays").installed);
+  EXPECT_FALSE(fs::exists(data_dir / "first"));
+}
+
+TEST_F(PluginsTest, UninstallWithSunshineReportsAPluginThatStaysInstalled) {
+  write_plugin(builtin_dir, "p", full_manifest("p"));
+  write_text(state_file, R"({"plugins":{"p":{"installed":true,"installed_version":"1.2.3"}}})");
+  runner_exit_code = 1;
+
+  EXPECT_FALSE(plugins::uninstall_with_sunshine(paths(), recorder()));
+  EXPECT_EQ(calls.size(), 1);
+  EXPECT_TRUE(plugins::load_state(state_file).at("p").installed);
+}
+
+TEST_F(PluginsTest, RunScriptAsSunshineRunsTheCommandWithItsEnvironment) {
+  const auto log_file = root / "run.log";
+  write_text(log_file, "before\n");
+#ifdef _WIN32
+  const std::string command = "cmd.exe /c \"echo %PLUGIN_TEST_VALUE% & cd & exit 3\"";
+#else
+  const std::string command = "/bin/sh -c 'echo $PLUGIN_TEST_VALUE; pwd; exit 3'";
+#endif
+
+  const auto code = plugins::run_script_as_sunshine(command, true, {{"PLUGIN_TEST_VALUE", "from-the-env"}}, root, log_file, {});
+
+  EXPECT_EQ(code, 3);
+  const auto log = read_text(log_file);
+  EXPECT_TRUE(log.starts_with("before\n")) << log;
+  EXPECT_TRUE(log.contains("from-the-env")) << log;
+  EXPECT_TRUE(log.contains(root.filename().string())) << log;
+}
+
+TEST_F(PluginsTest, RunScriptAsSunshineStopsWhenAsked) {
+#ifdef _WIN32
+  const std::string command = "powershell.exe -NoProfile -Command Start-Sleep -Seconds 30";
+#else
+  const std::string command = "/bin/sh -c 'sleep 30'";
+#endif
+  std::stop_source stop;
+  stop.request_stop();
+  const auto started = std::chrono::steady_clock::now();
+  EXPECT_EQ(plugins::run_script_as_sunshine(command, true, {}, root, root / "run.log", stop.get_token()), -1);
+  EXPECT_LT(std::chrono::steady_clock::now() - started, 10s);
+}
+
+TEST_F(PluginsTest, RunScriptAsSunshineReportsWhatCannotRun) {
+  EXPECT_EQ(plugins::run_script_as_sunshine("missing-plugin-test-program.exe", true, {}, root, root / "run.log", {}), -1);
+#ifdef _WIN32
+  const std::string succeeds = "cmd.exe /c exit 0";
+#else
+  const std::string succeeds = "/bin/true";
+#endif
+  EXPECT_EQ(plugins::run_script_as_sunshine(succeeds, true, {}, root, root / "run.log", {}), 0);
+  EXPECT_EQ(plugins::run_script_as_sunshine(succeeds, true, {}, root, root / "missing" / "run.log", {}), -1);
+}
+
+TEST_F(PluginsTest, UninstallWithSunshineDoesNothingWithoutSuchPlugins) {
+  write_plugin(builtin_dir, "p", full_manifest("p"));
+  EXPECT_TRUE(plugins::uninstall_with_sunshine(paths(), [](auto &&...) {
+    return 1;
+  }));
+
+  // The runner in use before is back
+  std::string error;
+  ASSERT_EQ(plugins::start_task("p", plugins::action_e::install, error), plugins::result_e::ok) << error;
+  plugins::wait_for_task();
+  EXPECT_EQ(calls.size(), 1);
 }
 
 TEST_F(PluginsTest, APluginThatNeedsAReinstallSitsOutUntilReinstalled) {

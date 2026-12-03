@@ -282,3 +282,25 @@ Describe "Executable wrappers" {
         }
     }
 }
+
+Describe "Invoke-PluginUninstall" {
+    BeforeEach {
+        Mock Invoke-SunshineIfExist { 3 }
+    }
+
+    It "has Sunshine uninstall the plugins removed with it" {
+        $result = Invoke-PluginUninstall
+
+        $result | Should -Be 3
+        Should -Invoke -CommandName Invoke-SunshineIfExist -Times 1 -Exactly -Scope It -ParameterFilter {
+            $Arguments -eq "--uninstall-plugins"
+        }
+    }
+
+    It "leaves the plugins installed when upgrading" {
+        $result = Invoke-PluginUninstall -Upgrade
+
+        $result | Should -Be 0
+        Should -Invoke -CommandName Invoke-SunshineIfExist -Times 0 -Exactly -Scope It
+    }
+}

@@ -1,6 +1,6 @@
 ﻿# Sunshine Setup Script
 # This script orchestrates the installation and uninstallation of Sunshine
-# Usage: sunshine-setup.ps1 -Action [install|uninstall] [-Silent]
+# Usage: sunshine-setup.ps1 -Action [install|uninstall] [-Silent] [-Upgrade]
 
 param(
     [Parameter(Mandatory=$false)]
@@ -11,7 +11,11 @@ param(
     [string]$Action,
 
     [Parameter(Mandatory=$false)]
-    [switch]$Silent
+    [switch]$Silent,
+
+    # With uninstall: the installer is removing this version to install another, so plugins stay installed
+    [Parameter(Mandatory=$false)]
+    [switch]$Upgrade
 )
 
 # Set preference variables for output streams
@@ -393,8 +397,9 @@ if ($Action -eq "install") {
         -Emoji "🛡️"
     Write-Information ""
 
-    # 4. Put back the xgpad driver when the xgpad plugin is installed. Upgrading runs the old version's uninstall,
-    #    which removes it, while the plugin stays installed. Before the service starts, so Sunshine finds the driver.
+    # 4. Put back the xgpad driver when the xgpad plugin is installed. Upgrading from a version before -Upgrade ran
+    #    that version's uninstall, which removed it while the plugin stayed installed. Before the service starts, so
+    #    Sunshine finds the driver.
     $currentStep++
     Write-Progress `
         -Activity "Installing Sunshine" `
@@ -474,18 +479,14 @@ if ($Action -eq "install") {
         -Emoji "⚡"
     Write-Information ""
 
-    # 3. Remove the xgpad driver the xgpad plugin may have installed (after the service is gone, so no virtual pad is
-    #    in use)
+    # 3. Uninstall the plugins that are removed with Sunshine, such as those that installed a driver (after the service
+    #    is gone, so nothing uses the drivers)
     $currentStep++
     Write-Progress `
         -Activity "Uninstalling Sunshine" `
-        -Status "Removing Xbox Series controller driver" `
+        -Status "Uninstalling plugins" `
         -PercentComplete (($currentStep / $totalSteps) * 100)
-    $uninstallXgpadScript = Join-Path $RootDir "scripts\uninstall-xgpad-driver.bat"
-    Invoke-ScriptIfExist `
-        -ScriptPath $uninstallXgpadScript `
-        -Description "Removing Xbox Series controller driver (xgpad)" `
-        -Emoji "🎮"
+    Invoke-PluginUninstall -Upgrade:$Upgrade
     Write-Information ""
 
     # 4. Restore NVIDIA preferences

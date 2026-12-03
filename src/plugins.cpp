@@ -19,6 +19,7 @@
 #include <set>
 #include <sstream>
 #include <thread>
+#include <utility>
 
 // lib includes
 #include <boost/algorithm/string.hpp>
@@ -38,10 +39,18 @@
   // fopen() interprets the filename as an ANSI string on Windows, so we use _wfsopen() instead.
   #include <share.h>
 
+  // clang-format off
+  // windows.h must come before aclapi.h
+  #include <windows.h>
+  #include <aclapi.h>
+  // clang-format on
+
+  #include <boost/process/v1/windows.hpp>
   #include <boost/winapi/process.hpp>
   #include <boost/winapi/wait.hpp>
 
   #include "platform/windows/misc.h"
+  #include "platform/windows/utf_utils.h"
 #endif
 
 using namespace std::literals;
@@ -187,6 +196,32 @@ namespace plugins {
         return false;
       }
       out = node[key].get<std::string>();
+      return true;
+    }
+
+    /**
+     * @brief Check a `user_writable` entry of a manifest.
+     *
+     * @param folder Entry to check.
+     * @return `true` for `.`, or for folder names separated by `/`, each of letters, digits, `.`, `-` and `_`, not
+     *         starting with `.`, so the entry can't leave the data directory or name a hidden file Sunshine writes.
+     */
+    bool is_valid_data_folder(std::string_view folder) {
+      if (folder == ".") {
+        return true;
+      }
+      if (folder.empty() || folder.size() > 200) {
+        return false;
+      }
+      for (const auto part : std::views::split(folder, '/')) {
+        const std::string_view name {part.begin(), part.end()};
+        if (name.empty() || name.starts_with('.') ||
+            !std::ranges::all_of(name, [](char c) {
+              return std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == '_';
+            })) {
+          return false;
+        }
+      }
       return true;
     }
 
@@ -1085,6 +1120,10 @@ namespace plugins {
 
       std::error_code ec;
       fs::create_directories(data_dir, ec);
+      if (action == action_e::install) {
+        // Before the script, so it can rely on the access
+        prepare_user_writable(paths, manifest);
+      }
 
       if (std::unique_ptr<FILE, decltype(&std::fclose)> file {open_shared(log_file, L"w"), &std::fclose}; file) {
         std::fputs((heading + "\n").c_str(), file.get());
@@ -1100,6 +1139,9 @@ namespace plugins {
 
       if (success && action == action_e::uninstall) {
         fs::remove_all(data_dir, ec);
+      } else if (success && action == action_e::install) {
+        // Again, in case the script replaced one of the folders
+        prepare_user_writable(paths, manifest);
       }
 
       if (std::unique_ptr<FILE, decltype(&std::fclose)> file {open_shared(log_file, L"a"), &std::fclose}; file) {
@@ -1392,6 +1434,97 @@ namespace plugins {
     return state.installed && !state.installed_version.empty() && state.installed_version != manifest.version;
   }
 
+  bool grant_users_modify(const std::filesystem::path &dir, std::string &error) {
+#ifdef _WIN32
+    // Modify, as icacls's (M): read, write, execute and delete
+    constexpr DWORD MODIFY = FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE;
+    constexpr BYTE INHERIT = OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE;
+
+    BYTE sid_buffer[SECURITY_MAX_SID_SIZE];
+    DWORD sid_size = sizeof(sid_buffer);
+    if (!CreateWellKnownSid(WinBuiltinUsersSid, nullptr, sid_buffer, &sid_size)) {
+      error = std::format("couldn't build the Users SID (error {})", GetLastError());
+      return false;
+    }
+    const PSID users = sid_buffer;
+
+    PACL dacl = nullptr;
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    auto status = GetNamedSecurityInfoW(dir.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &dacl, nullptr, &descriptor);
+    if (status != ERROR_SUCCESS) {
+      error = std::format("couldn't read the permissions (error {})", status);
+      return false;
+    }
+    const auto free_descriptor = util::fail_guard([descriptor]() {
+      LocalFree(descriptor);
+    });
+
+    // Leave the folder alone when it already has the access: rewriting the DACL propagates it to everything inside
+    for (DWORD i = 0; dacl && i < dacl->AceCount; ++i) {
+      void *ace = nullptr;
+      if (!GetAce(dacl, i, &ace)) {
+        continue;
+      }
+      const auto *header = static_cast<const ACE_HEADER *>(ace);
+      if (header->AceType != ACCESS_ALLOWED_ACE_TYPE || (header->AceFlags & INHERITED_ACE) || (header->AceFlags & INHERIT) != INHERIT ||
+          (header->AceFlags & INHERIT_ONLY_ACE)) {
+        continue;
+      }
+      const auto *allowed = static_cast<const ACCESS_ALLOWED_ACE *>(ace);
+      if ((allowed->Mask & MODIFY) == MODIFY && EqualSid(const_cast<DWORD *>(&allowed->SidStart), users)) {
+        return true;
+      }
+    }
+
+    EXPLICIT_ACCESSW access {};
+    access.grfAccessPermissions = MODIFY;
+    access.grfAccessMode = GRANT_ACCESS;
+    access.grfInheritance = SUB_CONTAINERS_AND_OBJECTS_INHERIT;
+    access.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+    access.Trustee.TrusteeType = TRUSTEE_IS_WELL_KNOWN_GROUP;
+    access.Trustee.ptstrName = static_cast<LPWSTR>(users);
+
+    PACL new_dacl = nullptr;
+    status = SetEntriesInAclW(1, &access, dacl, &new_dacl);
+    if (status != ERROR_SUCCESS) {
+      error = std::format("couldn't add the access (error {})", status);
+      return false;
+    }
+    const auto free_dacl = util::fail_guard([new_dacl]() {
+      LocalFree(new_dacl);
+    });
+
+    status = SetNamedSecurityInfoW(const_cast<wchar_t *>(dir.c_str()), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, new_dacl, nullptr);
+    if (status != ERROR_SUCCESS) {
+      error = std::format("couldn't change the permissions (error {})", status);
+      return false;
+    }
+#else
+    (void) dir;
+    (void) error;
+#endif
+    return true;
+  }
+
+  bool prepare_user_writable(const paths_t &paths, const manifest_t &manifest) {
+    bool ok = true;
+    const auto data_dir = plugin_data_dir(paths, manifest.id);
+    for (const auto &entry : manifest.user_writable) {
+      const auto folder = entry == "." ? data_dir : data_dir / fs::path(entry).make_preferred();
+      std::error_code ec;
+      fs::create_directories(folder, ec);
+      std::string error;
+      if (ec) {
+        error = ec.message();
+      } else if (grant_users_modify(folder, error)) {
+        continue;
+      }
+      BOOST_LOG(warning) << "Plugin ["sv << manifest.id << "]: couldn't let users write to ["sv << path_to_utf8(folder) << "]: "sv << error;
+      ok = false;
+    }
+    return ok;
+  }
+
   void reinstall_updated_builtins() {
     stop_reinstaller();
     auto &reg = registry();
@@ -1489,6 +1622,13 @@ namespace plugins {
       }
       manifest.restart_after_change = node["restart_after_change"].get<bool>();
     }
+    if (node.contains("uninstall_with_sunshine")) {
+      if (!node["uninstall_with_sunshine"].is_boolean()) {
+        error = "'uninstall_with_sunshine' must be a boolean";
+        return std::nullopt;
+      }
+      manifest.uninstall_with_sunshine = node["uninstall_with_sunshine"].get<bool>();
+    }
     if (node.contains("default_active")) {
       if (!node["default_active"].is_boolean()) {
         error = "'default_active' must be a boolean";
@@ -1563,6 +1703,20 @@ namespace plugins {
         (manifest.mute_stream_file.find_first_of("/\\:") != std::string::npos || manifest.mute_stream_file.starts_with('.'))) {
       error = "'mute_stream_file' must be a file name in the plugin's data directory";
       return std::nullopt;
+    }
+    if (node.contains("user_writable")) {
+      const auto &folders = node["user_writable"];
+      if (!folders.is_array()) {
+        error = "'user_writable' must be an array";
+        return std::nullopt;
+      }
+      for (const auto &folder : folders) {
+        if (!folder.is_string() || !is_valid_data_folder(folder.get<std::string>())) {
+          error = "each 'user_writable' entry must be \".\" or a folder in the plugin's data directory, such as \"logs\" or \"cache/images\"";
+          return std::nullopt;
+        }
+        manifest.user_writable.push_back(folder.get<std::string>());
+      }
     }
     if (!read_string(node, "config_section", manifest.config_section, error)) {
       return std::nullopt;
@@ -1902,7 +2056,109 @@ namespace plugins {
       const bool reinstall = state && needs_reinstall(manifest, *state);
       BOOST_LOG(info) << "Found plugin ["sv << manifest.id << ' ' << manifest.version << ']' << (active ? " (active)"sv : ""sv)
                       << (reinstall ? std::format(" (installed version {}, needs a reinstall)", state->installed_version) : std::string {});
+
+      // Repairs the access when something reset the data directory's permissions, such as another program's installer
+      if (state && state->installed && !paths.data_dir.empty()) {
+        prepare_user_writable(paths, manifest);
+      }
     }
+  }
+
+  int run_script_as_sunshine(const std::string &command, bool, const std::map<std::string, std::string> &env, const std::filesystem::path &working_dir, const std::filesystem::path &log_file, std::stop_token stop) {
+#ifdef _WIN32
+    // Wide throughout, as the start directory is
+    auto proc_env = boost::this_process::wenvironment();
+    for (const auto &[name, value] : env) {
+      proc_env[utf_utils::from_utf8(name)] = utf_utils::from_utf8(value);
+    }
+    const auto native_command = utf_utils::from_utf8(command);
+#else
+    auto proc_env = boost::this_process::environment();
+    for (const auto &[name, value] : env) {
+      proc_env[name] = value;
+    }
+    const auto &native_command = command;
+#endif
+
+    std::unique_ptr<FILE, decltype(&std::fclose)> file {open_shared(log_file, L"a"), &std::fclose};
+    if (!file) {
+      BOOST_LOG(error) << "Couldn't open ["sv << path_to_utf8(log_file) << "] for ["sv << command << ']';
+      return -1;
+    }
+    // The script writes through the handle, which starts at the beginning even in append mode
+    std::fseek(file.get(), 0, SEEK_END);
+    std::error_code ec;
+    boost::process::v1::child child {
+      native_command,
+      boost::process::v1::start_dir = boost::filesystem::path {working_dir.native()},
+      proc_env,
+      boost::process::v1::std_in < boost::process::v1::null,
+      boost::process::v1::std_out > file.get(),
+      boost::process::v1::std_err > file.get(),
+#ifdef _WIN32
+      boost::process::v1::windows::hide,
+#endif
+      ec
+    };
+    if (ec) {
+      BOOST_LOG(error) << "Couldn't run ["sv << command << "]: System: "sv << ec.message();
+      return -1;
+    }
+
+    while (child.running(ec) && !ec) {
+      if (stop.stop_requested()) {
+        BOOST_LOG(warning) << "Stopping ["sv << command << ']';
+        child.terminate(ec);
+        return -1;
+      }
+      std::this_thread::sleep_for(100ms);
+    }
+    child.wait(ec);
+    return child.exit_code();
+  }
+
+  bool uninstall_with_sunshine(const paths_t &paths, const script_runner_t &runner) {
+    load(paths);
+    script_runner_t previous;
+    {
+      auto &reg = registry();
+      std::scoped_lock lock {reg.mutex};
+      previous = std::exchange(reg.runner, runner);
+    }
+    // Sunshine exits after this, but put the runner back for callers that don't
+    const auto restore_runner = util::fail_guard([&previous]() {
+      auto &reg = registry();
+      std::scoped_lock lock {reg.mutex};
+      reg.runner = std::move(previous);
+    });
+
+    std::vector<std::string> ids;
+    {
+      auto &reg = registry();
+      std::scoped_lock lock {reg.mutex};
+      for (const auto &manifest : reg.manifests | std::views::reverse) {
+        if (const auto it = reg.state.find(manifest.id); manifest.uninstall_with_sunshine && it != reg.state.end() && it->second.installed) {
+          ids.push_back(manifest.id);
+        }
+      }
+    }
+
+    bool ok = true;
+    for (const auto &id : ids) {
+      BOOST_LOG(info) << "Uninstalling plugin ["sv << id << "] with Sunshine"sv;
+      std::string reason;
+      if (start_task(id, action_e::uninstall, reason) != result_e::ok) {
+        BOOST_LOG(error) << "Couldn't uninstall plugin ["sv << id << "]: "sv << reason;
+        ok = false;
+        continue;
+      }
+      wait_for_task();
+
+      auto &reg = registry();
+      std::scoped_lock lock {reg.mutex};
+      ok = ok && !reg.state[id].installed;
+    }
+    return ok;
   }
 
   std::unique_ptr<platf::deinit_t> init() {

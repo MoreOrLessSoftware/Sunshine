@@ -17,6 +17,7 @@
 #include "logging.h"
 #include "network.h"
 #include "platform/common.h"
+#include "plugins.h"
 
 extern "C" {
 #ifdef _WIN32
@@ -57,6 +58,10 @@ namespace args {
   int version() {
     // version was already logged at startup
     return 0;
+  }
+
+  int uninstall_plugins() {
+    return plugins::uninstall_with_sunshine(plugins::default_paths(), plugins::run_script_as_sunshine) ? 0 : 1;
   }
 
 #ifdef _WIN32

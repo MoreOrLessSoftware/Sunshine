@@ -133,6 +133,7 @@ the **Plugins** page reads the feed of every plugin imported from a URL, and a p
 | `idle_only`   | No       | `true` when installing or uninstalling the plugin must wait until no stream is running, such as for a plugin that installs a driver a stream may be using. Defaults to `false`. |
 | `restart_after_change` | No | `true` when Sunshine must restart after the plugin is installed or uninstalled for the change to take effect, such as for a driver Sunshine looks for when it starts. The web UI then offers to restart Sunshine. Defaults to `false`. |
 | `default_active` | No    | `true` for a bundled plugin that Sunshine installs and activates the first time it starts with it. A user who uninstalls it keeps it uninstalled, and an install that fails isn't tried again. Custom plugins ignore it. Defaults to `false`. |
+| `uninstall_with_sunshine` | No | `true` when uninstalling Sunshine should uninstall the plugin first, such as to remove a driver its install script installed. Sunshine's uninstaller runs the uninstall script with the plugin's saved options, after the service is stopped, as `sunshine.exe --uninstall-plugins` does. Upgrading Sunshine leaves the plugin installed. Defaults to `false`. |
 | `scripts`     | No       | Any of `install`, `uninstall`, `do`, `undo`, `connect`, `disconnect`, `apply`, `status` and `session_trace`. Each must be a `.ps1` file directly inside the plugin folder. See [Applying options](#applying-options) for `apply`, [Status and notices](#status-and-notices) for `status` and [Session traces](#session-traces) for `session_trace`. |
 | `options`     | No       | Options shown in the web UI.                                                                                        |
 | `actions`     | No       | Buttons shown on the plugin's card once it is installed. Each has an `id` (like an option ID), a `script` (a `.ps1` file directly inside the plugin folder), and optionally a `label` and `description`. Action scripts always run as administrator. |
@@ -142,6 +143,7 @@ the **Plugins** page reads the feed of every plugin imported from a URL, and a p
 | `menu_label`  | No       | Label of the plugin's group of client commands in the menu. Defaults to `name`.                                     |
 | `menu_status` | No       | A path on the panel's `port`, such as `/_status`. As a client opens its menu, Sunshine GETs it (waiting at most half a second) and offers the plugin's client commands only if the answer is a JSON object that doesn't set `"hidden": true`. No answer, an error or anything else hides them too, since a service that can't answer can't run them either. Use it to show the commands only while they can do something, such as while a device is connected. |
 | `mute_stream_file` | No | A JSON file name in the plugin's data folder. While it holds `{"muted": true}`, clients get silence in place of the stream's audio; the host's own playback is unchanged. Sunshine reads it once the plugins' do scripts have run when a stream starts, once the undo scripts have run, and after any client command ran (waiting up to 4 seconds for this plugin's script commands to end). A program the plugin runs can also change it at any time and then send the line `{"type":"stream_mute"}` on the pipe `\\.\pipe\Sunshine.RemoteMenu` (SYSTEM and administrators only), which makes Sunshine read it again. Nothing watches it otherwise, so change it from those scripts or say so on the pipe. Write it whole (to a temporary file, then rename) so Sunshine never reads half of it. |
+| `user_writable` | No | Folders in the plugin's data folder that the local Users group may change, such as `["."]` for the data folder itself or `["session-trace"]`. Each is `.` or folder names separated by `/`, of letters, digits, `.`, `-` and `_`, not starting with `.`. Sunshine creates them and lets users change them, subfolders and files included, before and after the install script runs and every time it starts, so they keep the access after another program's installer resets the permissions. The data folder is otherwise writable only by administrators, so a script that runs as the signed-in user, such as a choices, status or session trace script, needs its folder listed here. |
 | `config_section` | No    | While the plugin is on, its options and panel also appear on its own page in Sunshine's *Configuration*: under *Input* for `input`, under *Video* for `video`, and otherwise in the *Plugins* section. |
 
 Each option has an `id` (lowercase letters, digits and `_`, starting with a letter), a `type`, and optionally a
@@ -168,11 +170,8 @@ variables: `SUNSHINE_PLUGIN_CHOICE_OPTION`, the ID of the option, so one script 
 `choices`; choices with a `group` are listed under it, after those without one. A value can't be empty, longer than
 512 bytes or hold control characters, and the list can't hold more than 1000 choices or 256 KiB. The script has 15
 seconds to exit with 0, and its output goes to `.choices.log` in its data folder. The list file is in the data
-folder too, which only administrators can write to by default, so grant users access to it in the install script:
-
-```powershell
-& icacls.exe $env:SUNSHINE_PLUGIN_DATA_DIR /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
-```
+folder too, which only administrators can write to by default, so let users write to it with `"user_writable": ["."]`
+in the manifest.
 
 ```powershell
 $choices = Get-ChildItem "$env:windir\System32\spool\drivers\color" -Filter *.icc |
@@ -192,7 +191,7 @@ page loads. Like a [choices script](#listing-choices), it runs as the signed-in 
 [script environment](#script-environment) and the plugin's own option values. It gets one more variable,
 `SUNSHINE_PLUGIN_STATUS_FILE`, the file to write the status to as a JSON object. It has 15 seconds to exit with 0,
 the file can't be larger than 256 KiB, and its output goes to `.status.log` in its data folder. The status file is in
-the data folder too, so grant users access to it in the install script as for choices scripts.
+the data folder too, so list it in `user_writable` as for choices scripts.
 
 The object can hold anything the panel needs. Its `notices`, an array of at most 10, are shown on the home page:
 
@@ -231,14 +230,8 @@ gets:
 | `SUNSHINE_SESSION_TRACE_OUTPUT_DIR`  | An empty folder, `output` in the `session-trace` folder. What the script puts here is attached to the session. |
 | `SUNSHINE_PLUGIN_RESULT_FILE`        | The file to write a JSON object to, describing what the script attached.           |
 
-It runs in the `session-trace` folder of its data folder, where its result file and output folder are, so the install
-script must let users write there:
-
-```powershell
-$folder = Join-Path $env:SUNSHINE_PLUGIN_DATA_DIR 'session-trace'
-New-Item -ItemType Directory -Path $folder -Force | Out-Null
-& icacls.exe $folder /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
-```
+It runs in the `session-trace` folder of its data folder, where its result file and output folder are, so the
+manifest must let users write there with `"user_writable": ["session-trace"]`.
 
 It has 15 minutes to exit with 0, the result file can't be larger than 64 KiB, and its output goes to
 `.session_trace.log` in that folder. Sunshine copies the output folder, subfolders included, to

@@ -7,6 +7,7 @@
   "author": "Sunshine",
   "notice": "Installing adds a self-signed certificate made for this release to the trusted certificates of this computer; its private key was destroyed after the driver was signed. Restart Sunshine after installing or uninstalling so controllers use the change.",
   "order": 50,
+  "uninstall_with_sunshine": true,
   "config_section": "input",
   "icon": "material:sports_esports",
   "idle_only": true,

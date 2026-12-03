@@ -4,7 +4,8 @@
 
 .DESCRIPTION
   Used by the xgpad plugin's install and uninstall scripts, so installing the plugin installs the driver and
-  uninstalling it removes the driver, and by the Sunshine uninstaller through uninstall-xgpad-driver.bat.
+  uninstalling it removes the driver, and by the Sunshine installer through install-xgpad-driver.bat. Uninstalling
+  Sunshine uninstalls the plugin (uninstall_with_sunshine in plugin.json), which removes the driver.
 
   install:
     1. Removes certificates and driver packages left behind by older xgpad versions.

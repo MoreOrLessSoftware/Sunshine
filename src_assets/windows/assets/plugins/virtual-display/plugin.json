@@ -7,6 +7,8 @@
   "author": "Sunshine",
   "homepage": "https://github.com/Zayrick/sunshine-vdisplay",
   "order": 100,
+  "uninstall_with_sunshine": true,
+  "user_writable": ["vdisplay"],
   "config_section": "video",
   "elevated": false,
   "manages_display": true,

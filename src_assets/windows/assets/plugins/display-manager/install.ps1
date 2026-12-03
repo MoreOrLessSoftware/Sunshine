@@ -1,17 +1,11 @@
-# Lets the signed-in user's scripts save the display layout in the data folder, and downloads the VirtualDesktop
-# PowerShell module for the option to stream on a new desktop.
+# Downloads the VirtualDesktop PowerShell module for the option to stream on a new desktop. The do, undo and choices
+# scripts run as the signed-in user, since display settings belong to the user's session; Sunshine lets users write to
+# the data folder, from user_writable in plugin.json.
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-# The do, undo and choices scripts run as the signed-in user, since display settings belong to the user's session.
-# S-1-5-32-545 is the local Users group.
 $dataDir = $env:SUNSHINE_PLUGIN_DATA_DIR
-New-Item -ItemType Directory -Path $dataDir -Force | Out-Null
-& icacls.exe $dataDir /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
-if ($LASTEXITCODE -ne 0) {
-    throw "Failed to grant users write access to $dataDir"
-}
 
 # Compile the scripts' Windows code now, rather than when the first stream starts. The scripts compile it themselves
 # when this fails.

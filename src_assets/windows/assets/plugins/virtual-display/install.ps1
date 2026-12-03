@@ -56,12 +56,8 @@ if ($LASTEXITCODE -ge 8) {
 }
 Remove-Item $staging -Recurse -Force
 
-# vdisplay writes vdisplay.log and vdisplay.state next to the exe, and do.ps1 runs as the signed-in user.
-# S-1-5-32-545 is the local Users group.
-& icacls.exe $dest /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
-if ($LASTEXITCODE -ne 0) {
-    throw "Failed to grant users write access to $dest"
-}
+# vdisplay writes vdisplay.log and vdisplay.state next to the exe, and do.ps1 runs as the signed-in user, so Sunshine
+# lets users write to the vdisplay folder, from user_writable in plugin.json.
 
 # The option to stream on a new desktop needs the VirtualDesktop PowerShell module. Streaming works without it,
 # so a problem here only warns. https://github.com/MScholtes/PSVirtualDesktop (MIT license)

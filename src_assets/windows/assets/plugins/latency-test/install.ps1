@@ -68,10 +68,8 @@ foreach ($protocol in 'TCP', 'UDP') {
         -Program $testExe -Protocol $protocol -LocalPort $port -RemoteAddress LocalSubnet -Profile Any | Out-Null
 }
 
-# The session trace script runs as the signed-in user, in a folder of its own it needs to write to. Only that one, so
-# latency-test.exe still can't write next to itself, and keeps saving results in Documents\Latency Cam.
-$sessionTraceDir = Join-Path $dataDir 'session-trace'
-New-Item -ItemType Directory -Path $sessionTraceDir -Force | Out-Null
-& icacls.exe $sessionTraceDir /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
+# The session trace script runs as the signed-in user, in the session-trace folder Sunshine lets users write to, from
+# user_writable in plugin.json. Only that one, so latency-test.exe still can't write next to itself, and keeps saving
+# results in Documents\Latency Cam.
 
 Write-Output "Installed latency-test $version in $dataDir"

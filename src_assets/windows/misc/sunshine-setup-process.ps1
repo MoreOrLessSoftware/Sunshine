@@ -244,6 +244,36 @@ function Test-PluginInstalled {
     return [bool]($plugin -and $plugin.installed -eq $true)
 }
 
+# Uninstall the plugins that are removed with Sunshine, unless upgrading.
+function Invoke-PluginUninstall {
+    <#
+    .SYNOPSIS
+    Uninstalls the plugins that ask to be uninstalled with Sunshine, such as those that installed a driver.
+
+    .DESCRIPTION
+    Runs sunshine.exe --uninstall-plugins, which runs those plugins' uninstall scripts with their saved options and
+    records them as uninstalled. Skipped when upgrading, since the new version keeps using the plugins.
+
+    .PARAMETER Upgrade
+    Set when the installer is removing this version to install another.
+
+    .OUTPUTS
+    The exit code of sunshine.exe, or 0 when skipped.
+    #>
+    param(
+        [switch]$Upgrade
+    )
+
+    if ($Upgrade) {
+        Write-LogMessage -Message "🧩 Upgrading, so plugins stay installed" -Level "Information"
+        return 0
+    }
+    return Invoke-SunshineIfExist `
+        -Arguments "--uninstall-plugins" `
+        -Description "Uninstalling plugins that are removed with Sunshine, such as drivers" `
+        -Emoji "🧩"
+}
+
 # Execute sunshine.exe with arguments if it exists.
 function Invoke-SunshineIfExist {
     <#

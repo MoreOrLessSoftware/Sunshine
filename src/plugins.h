@@ -219,6 +219,7 @@ namespace plugins {
     bool idle_only;  ///< Whether the plugin can only be installed or uninstalled while no stream is running.
     bool restart_after_change;  ///< Whether Sunshine must restart after the plugin is installed or uninstalled for the change to take effect.
     bool default_active;  ///< Whether a bundled plugin is installed and activated the first time Sunshine starts with it.
+    bool uninstall_with_sunshine;  ///< Whether uninstalling Sunshine uninstalls the plugin first, such as to remove a driver it installed.
     scripts_t scripts;  ///< Scripts the plugin provides.
     std::vector<option_t> options;  ///< Configuration options.
     std::vector<action_t> actions;  ///< Buttons that run scripts on demand.
@@ -227,6 +228,7 @@ namespace plugins {
     std::string menu_label;  ///< Label of the plugin's group in clients' overlay menus, or empty for its name.
     std::string menu_status;  ///< Path on the plugin's panel port asked as a client's menu opens: its client commands are offered only while the answer doesn't set `hidden`, or empty to always offer them.
     std::string mute_stream_file;  ///< JSON file in the plugin's data directory whose `muted` mutes the audio streamed to clients while it is `true`, or empty for none.
+    std::vector<std::string> user_writable;  ///< Folders in the plugin's data directory, relative to it with `/` between names and `.` for the directory itself, that the local Users group may change.
     std::string config_section;  ///< Page of the web UI's configuration the plugin's settings appear under while it is on, `input` or `video`, or empty for the configuration's Plugins section.
     std::optional<panel_t> panel;  ///< Page shown on the plugin's card.
     std::filesystem::path dir;  ///< Directory containing the manifest.
@@ -512,6 +514,28 @@ namespace plugins {
   bool needs_reinstall(const manifest_t &manifest, const plugin_state_t &state);
 
   /**
+   * @brief Let the local Users group change a folder and everything in it.
+   *
+   * @details Adds an explicit ACE giving the Users group modify access, inherited by subfolders and files, unless the
+   *          folder already has one. Something that resets the folder's permissions, such as another program's installer,
+   *          removes it, so this is repaired every time Sunshine starts. Does nothing on other platforms.
+   *
+   * @param dir Existing folder.
+   * @param error Receives the reason on failure.
+   * @return `true` when the folder has the access afterwards.
+   */
+  bool grant_users_modify(const std::filesystem::path &dir, std::string &error);
+
+  /**
+   * @brief Create a plugin's user-writable folders and let the local Users group change them.
+   *
+   * @param paths Locations in use.
+   * @param manifest Plugin whose `user_writable` folders to prepare.
+   * @return `false` when a folder couldn't be created or given the access; the reasons are logged.
+   */
+  bool prepare_user_writable(const paths_t &paths, const manifest_t &manifest);
+
+  /**
    * @brief Read the persisted plugin state.
    *
    * @param state_file File to read.
@@ -545,6 +569,36 @@ namespace plugins {
    * @param paths Locations to use.
    */
   void load(const paths_t &paths);
+
+  /**
+   * @brief Uninstall the installed plugins that ask to be uninstalled with Sunshine, as Sunshine's uninstaller does.
+   *
+   * @details Loads the registry from `paths`, then runs the uninstall script of each installed plugin with
+   *          `uninstall_with_sunshine`, in reverse order, waiting for each. A plugin whose script succeeds is recorded
+   *          as uninstalled and its data directory removed, as when it is uninstalled from the web UI.
+   *
+   * @param paths Locations to use.
+   * @param runner Runs the uninstall scripts, normally `run_script_as_sunshine()`.
+   * @return `true` when every such plugin was uninstalled, or there were none.
+   */
+  bool uninstall_with_sunshine(const paths_t &paths, const script_runner_t &runner);
+
+  /**
+   * @brief Run a script as Sunshine's own account and wait for it.
+   *
+   * @details Unlike the scripts Sunshine runs while it serves streams, which start as the signed-in user, this starts
+   *          the script directly, inside Sunshine's job. Sunshine's uninstaller uses it, since its scripts must run
+   *          whether or not anyone is signed in, and the installer's job doesn't let processes leave it.
+   *
+   * @param command Command line to execute.
+   * @param elevated Ignored: the script has Sunshine's access.
+   * @param env Variables added to Sunshine's environment.
+   * @param working_dir Directory the script starts in.
+   * @param log_file File the script's output is added to.
+   * @param stop Requests the script be terminated early.
+   * @return Exit code of the script, or -1 when it could not run or was stopped.
+   */
+  int run_script_as_sunshine(const std::string &command, bool elevated, const std::map<std::string, std::string> &env, const std::filesystem::path &working_dir, const std::filesystem::path &log_file, std::stop_token stop);
 
   /**
    * @brief Start reinstalling, in the background, the bundled plugins whose version changed since they were installed.
