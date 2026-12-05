@@ -293,6 +293,7 @@ namespace {
   }
 
   constexpr auto FAIL_CMD = "cmd /c exit 1";  ///< A command that exits with code 1.
+  constexpr auto HANG_CMD = "powershell -NoProfile -NonInteractive -Command Start-Sleep 30";  ///< A command that runs for half a minute, printing nothing.
 
   /**
    * @brief Build a command that creates a file.
@@ -332,6 +333,7 @@ namespace {
   }
 
   constexpr auto FAIL_CMD = "sh -c \"exit 1\"";  ///< A command that exits with code 1.
+  constexpr auto HANG_CMD = "sleep 30";  ///< A command that runs for half a minute.
 
   /**
    * @brief Build a command that creates a file.
@@ -381,6 +383,18 @@ namespace {
   proc::cmd_t parallel_cmd(std::string do_cmd, std::string undo_cmd) {
     proc::cmd_t cmd {std::move(do_cmd), std::move(undo_cmd), false};
     cmd.parallel = true;
+    return cmd;
+  }
+
+  /**
+   * @brief Give a prep command a time limit, as plugins' commands have, shorter than theirs but long enough for a
+   *        quick command on a busy machine.
+   *
+   * @param cmd The prep command.
+   * @return The command, whose Do and Undo commands may each run for 3 seconds.
+   */
+  proc::cmd_t timed(proc::cmd_t cmd) {
+    cmd.timeout = std::chrono::seconds {3};
     return cmd;
   }
 
@@ -554,6 +568,36 @@ TEST_F(ProcessConnectCmdTest, FailedParallelCommandStopsTheLaunchAndUndoesTheOth
 TEST_F(ProcessConnectCmdTest, FailedCommandInTurnStopsTheRestButParallelOnesFinishAndUndo) {
   EXPECT_EQ(-1, try_launch({parallel_cmd(echo_cmd("parallel-do"), echo_cmd("parallel-undo")), proc::cmd_t {FAIL_CMD, echo_cmd("failed-undo"), false}, proc::cmd_t {echo_cmd("later-do"), echo_cmd("later-undo"), false}}));
   EXPECT_EQ(take_output(), (std::vector<std::string> {"parallel-do", "parallel-undo"}));
+}
+
+TEST_F(ProcessConnectCmdTest, CommandThatRunsPastItsTimeLimitIsEndedAndTheLaunchGoesOn) {
+  const auto start = std::chrono::steady_clock::now();
+  launch(
+    {timed(proc::cmd_t {HANG_CMD, echo_cmd("hung-undo"), false}),
+     timed(parallel_cmd(HANG_CMD, echo_cmd("parallel-hung-undo"))),
+     proc::cmd_t {echo_cmd("later-do"), echo_cmd("later-undo"), false}},
+    {}
+  );
+  EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds {10});
+  EXPECT_EQ(take_output(), (std::vector<std::string> {"later-do"}));
+
+  // It counts as having run, so its Undo command still runs
+  process->terminate();
+  auto undo = take_output();
+  EXPECT_EQ(std::erase(undo, "parallel-hung-undo"), 1);
+  EXPECT_EQ(undo, (std::vector<std::string> {"later-undo", "hung-undo"}));
+}
+
+TEST_F(ProcessConnectCmdTest, ConnectCommandThatRunsPastItsTimeLimitDoesNotSkipTheRest) {
+  launch({}, {timed(connect_cmd(HANG_CMD, echo_cmd("hung-undo"))), connect_cmd(echo_cmd("connect-do-2"), echo_cmd("connect-undo-2"))});
+  process->disconnect();
+  take_output();
+
+  process->connect(*make_session("resumer"));
+  EXPECT_EQ(take_output(), (std::vector<std::string> {"connect-do-2"}));
+
+  process->disconnect();
+  EXPECT_EQ(take_output(), (std::vector<std::string> {"connect-undo-2", "hung-undo"}));
 }
 
 TEST_F(ProcessConnectCmdTest, LeaveAfterQuitRunsNoUndo) {
@@ -769,12 +813,13 @@ protected:
    *
    * @param cmd The command line.
    * @param ec Set when it couldn't run.
+   * @param timeout How long it may run, or zero for no limit.
    * @return Its exit code.
    */
-  static int run(const std::string &cmd, std::error_code &ec) {
+  static int run(const std::string &cmd, std::error_code &ec, std::chrono::milliseconds timeout = std::chrono::milliseconds::zero()) {
     boost::filesystem::path working_dir = boost::filesystem::temp_directory_path();
     const boost::process::v1::environment env = boost::this_process::environment();
-    return proc::run_cmd_and_wait(false, cmd, working_dir, env, nullptr, ec);
+    return proc::run_cmd_and_wait(false, cmd, working_dir, env, nullptr, ec, timeout);
   }
 
   fs::path runs_file;  ///< File each run of the counting command appends a line to.
@@ -785,6 +830,26 @@ TEST_F(RunCmdAndWaitTest, ReturnsTheExitCodeAfterOneRun) {
   EXPECT_EQ(3, run(counting_cmd(3), ec));
   EXPECT_FALSE(ec);
   EXPECT_EQ(1, runs());
+}
+
+TEST_F(RunCmdAndWaitTest, ReturnsTheExitCodeOfACommandThatFinishesInTime) {
+  std::error_code ec;
+  EXPECT_EQ(4, run(counting_cmd(4), ec, std::chrono::seconds {30}));
+  EXPECT_FALSE(ec);
+  EXPECT_EQ(1, runs());
+}
+
+TEST_F(RunCmdAndWaitTest, EndsACommandThatRunsPastItsTimeLimit) {
+#ifdef _WIN32
+  const std::string slow = "powershell -NoProfile -NonInteractive -Command Start-Sleep 30";
+#else
+  const std::string slow = "sleep 30";
+#endif
+  std::error_code ec;
+  const auto start = std::chrono::steady_clock::now();
+  EXPECT_EQ(-1, run(slow, ec, std::chrono::milliseconds {500}));
+  EXPECT_EQ(std::make_error_code(std::errc::timed_out), ec);
+  EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds {10});
 }
 
 TEST_F(RunCmdAndWaitTest, ReportsACommandThatCannotStart) {

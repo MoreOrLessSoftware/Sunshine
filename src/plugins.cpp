@@ -3155,6 +3155,7 @@ namespace plugins {
         cmd.log_file = path_to_utf8(plugin_log_file(reg.paths, manifest.id));
         // Connect and disconnect scripts always run in turn
         cmd.parallel = manifest.parallel && type == config::prep_cmd_t::type_e::app;
+        cmd.timeout = stream_script_timeout;
       };
       add(manifest.scripts.do_script, manifest.scripts.undo_script, config::prep_cmd_t::type_e::app);
       add(manifest.scripts.connect_script, manifest.scripts.disconnect_script, config::prep_cmd_t::type_e::connect);

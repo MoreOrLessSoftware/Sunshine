@@ -33,6 +33,14 @@
 
 namespace plugins {
   /**
+   * @brief How long a plugin's script that a stream runs may take before it is ended and the stream carries on.
+   *
+   * A process started while the display configuration changes can hang before running any of its code, which would
+   * otherwise keep every later stream from starting.
+   */
+  inline constexpr std::chrono::seconds stream_script_timeout {30};
+
+  /**
    * @brief Value type of a plugin option.
    */
   enum class option_type_e {

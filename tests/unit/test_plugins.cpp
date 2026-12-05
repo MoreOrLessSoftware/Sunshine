@@ -1533,6 +1533,7 @@ TEST_F(PluginsTest, PrepCmdsIncludeActivePluginsInOrder) {
   EXPECT_EQ(fs::path(cmds[1].env.at("SUNSHINE_PLUGIN_DATA_DIR")), fs::path(data_dir / "second").make_preferred());
   EXPECT_EQ(fs::path(cmds[1].env.at("SUNSHINE_PLUGIN_HELPERS")), fs::path(builtin_dir / "PluginHelpers.ps1").make_preferred());
   EXPECT_EQ(fs::path(cmds[1].log_file), data_dir / "second.log");  // The output goes to the plugin's log
+  EXPECT_EQ(cmds[1].timeout, plugins::stream_script_timeout);
 
   EXPECT_EQ(plugins::prep_cmds({}).size(), 3);
 }

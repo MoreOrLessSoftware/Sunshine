@@ -387,6 +387,7 @@ namespace config {
     std::string plugin;  ///< ID of the plugin whose scripts these are, or empty for other commands.
     std::string log_file;  ///< File (UTF-8 path) the commands' output goes to instead of the application's output, or empty.
     bool parallel = false;  ///< Whether the app's Do and Undo commands may run alongside the other commands instead of in turn.
+    std::chrono::milliseconds timeout {};  ///< How long each command may run before it is ended and the stream carries on as if it had finished, or zero for no limit.
   };
 
   /**

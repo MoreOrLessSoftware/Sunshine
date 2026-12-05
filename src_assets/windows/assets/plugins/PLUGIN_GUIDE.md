@@ -431,6 +431,9 @@ If you are an AI coding agent writing a plugin, follow these as well as the refe
   optional and carry on with a warning.
 * Do scripts and undo scripts come in pairs. Undo must put back what do changed, and must be safe to run when do
   didn't finish or when there's nothing to undo.
+* Do, undo, connect and disconnect scripts have 30 seconds to finish. One still running then is ended, and the stream
+  carries on as if it had finished, so its undo script still runs later. Keep any wait an option sets well under
+  that limit.
 * Only set `elevated` when the scripts need it. Do scripts that aren't elevated run as the signed-in user, which is
   what most things on the desktop need.
 * Download dependencies in the install script. Pin an exact version and verify a SHA-256 checksum, and retry, since

@@ -47,6 +47,9 @@
 
   // _SH constants for _wfsopen()
   #include <share.h>
+
+  // WaitForSingleObject()
+  #include <windows.h>
 #endif
 
 namespace proc {
@@ -219,7 +222,42 @@ namespace proc {
     }
   }  // namespace
 
-  int run_cmd_and_wait(bool elevated, const std::string &cmd, boost::filesystem::path &working_dir, const boost::process::v1::environment &env, FILE *out, std::error_code &ec) {
+  namespace {
+    /**
+     * @brief Wait for a process to exit, for up to a time limit.
+     *
+     * @param child The process.
+     * @param timeout How long to wait.
+     * @param ec Set when it couldn't be waited for.
+     * @return `true` when it exited, `false` when it is still running or `ec` is set.
+     */
+    bool wait_for_exit(boost::process::v1::child &child, std::chrono::milliseconds timeout, std::error_code &ec) {
+#ifdef _WIN32
+      // boost's wait_for() is deprecated and unreliable, so wait on the process handle itself
+      switch (WaitForSingleObject(child.native_handle(), static_cast<DWORD>(timeout.count()))) {
+        case WAIT_OBJECT_0:
+          child.wait(ec);  // Lets boost read the exit code
+          return !ec;
+        case WAIT_TIMEOUT:
+          return false;
+        default:
+          ec = std::error_code(static_cast<int>(GetLastError()), std::system_category());
+          return false;
+      }
+#else
+      const auto deadline = std::chrono::steady_clock::now() + timeout;
+      while (child.running(ec)) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+          return false;
+        }
+        std::this_thread::sleep_for(20ms);
+      }
+      return !ec;
+#endif
+    }
+  }  // namespace
+
+  int run_cmd_and_wait(bool elevated, const std::string &cmd, boost::filesystem::path &working_dir, const boost::process::v1::environment &env, FILE *out, std::error_code &ec, std::chrono::milliseconds timeout) {
 #ifdef _WIN32
     // STATUS_DLL_INIT_FAILED: the process ended before any of its code ran
     constexpr int dll_init_failed = static_cast<int>(0xC0000142);
@@ -234,7 +272,17 @@ namespace proc {
         BOOST_LOG(error) << "Couldn't run ["sv << cmd << "]: System: "sv << ec.message();
         return -1;
       }
-      child.wait(ec);
+      if (timeout > timeout.zero()) {
+        if (!wait_for_exit(child, timeout, ec) && !ec) {
+          BOOST_LOG(warning) << '[' << cmd << "] didn't finish within "sv << std::chrono::duration<double>(timeout).count() << " seconds, so it was ended"sv;
+          std::error_code ignored;
+          child.terminate(ignored);
+          ec = std::make_error_code(std::errc::timed_out);
+          return -1;
+        }
+      } else {
+        child.wait(ec);
+      }
       if (ec) {
         BOOST_LOG(error) << '[' << cmd << "] wait failed with error code ["sv << ec << ']';
         return -1;
@@ -263,14 +311,14 @@ namespace proc {
      * @param app The application the command prepares for.
      * @param env Environment shared by every command of the application.
      * @param pipe The application's output, for a command without a log of its own.
-     * @return A function that runs the command, waits for it, and returns how it ended.
+     * @return A function that runs the command, waits for it for up to its time limit, and returns how it ended.
      */
     auto prepare_prep_cmd(const cmd_t &prep_cmd, const std::string &cmd, std::string_view label, const ctx_t &app, boost::process::v1::environment &env, FILE *pipe) {
       auto working_dir = app.working_dir.empty() ? find_working_directory(cmd, env) : boost::filesystem::path(app.working_dir);
       BOOST_LOG(info) << "Executing "sv << label << (prep_cmd.parallel ? " alongside the other commands"sv : ""sv) << ": ["sv << cmd << ']';
-      return [elevated = prep_cmd.elevated, cmd, working_dir = std::move(working_dir), cmd_env = prep_cmd_env(env, prep_cmd), log = open_cmd_log(prep_cmd, label, app.name), pipe]() mutable {
+      return [elevated = prep_cmd.elevated, cmd, working_dir = std::move(working_dir), cmd_env = prep_cmd_env(env, prep_cmd), log = open_cmd_log(prep_cmd, label, app.name), pipe, timeout = prep_cmd.timeout]() mutable {
         prep_result_t result {};
-        result.exit_code = run_cmd_and_wait(elevated, cmd, working_dir, cmd_env, log ? log.get() : pipe, result.ec);
+        result.exit_code = run_cmd_and_wait(elevated, cmd, working_dir, cmd_env, log ? log.get() : pipe, result.ec, timeout);
         return result;
       };
     }
@@ -426,6 +474,11 @@ namespace proc {
 
   bool proc_t::finish_do_cmd(std::size_t index, const prep_result_t &result) {
     const auto &cmd = _app.prep_cmds[index];
+    if (result.ec == std::errc::timed_out) {
+      // A plugin that hangs shouldn't keep the client from streaming; its Undo command still runs afterwards
+      _app_prep_ran[index] = true;
+      return true;
+    }
     if (result.ec) {
       // We don't want any prep commands failing launch of the desktop.
       // This is to prevent the issue where users reboot their PC and need to log in with Sunshine.
@@ -505,7 +558,11 @@ namespace proc {
                                             boost::filesystem::path(_app.working_dir);
     BOOST_LOG(info) << "Executing "sv << label << ": ["sv << cmd << ']';
     auto log = open_cmd_log(prep_cmd, label, _app.name);
-    const auto ret = run_cmd_and_wait(prep_cmd.elevated, cmd, working_dir, prep_cmd_env(_env, prep_cmd), log ? log.get() : _pipe.get(), ec);
+    const auto ret = run_cmd_and_wait(prep_cmd.elevated, cmd, working_dir, prep_cmd_env(_env, prep_cmd), log ? log.get() : _pipe.get(), ec, prep_cmd.timeout);
+    if (ec == std::errc::timed_out) {
+      // Carry on as if it had finished, like a Do command that doesn't finish in time
+      return true;
+    }
     if (ec) {
       return false;
     }

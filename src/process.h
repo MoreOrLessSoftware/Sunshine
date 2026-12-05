@@ -13,6 +13,7 @@
 #endif
 
 // standard includes
+#include <chrono>
 #include <optional>
 #include <system_error>
 #include <unordered_map>
@@ -292,15 +293,19 @@ namespace proc {
    * STATUS_DLL_INIT_FAILED before any of its code runs. The command is started again when that happens, up to
    * three times in all.
    *
+   * A process can also hang there instead, never running any of its code, so a command can be given a time limit.
+   * One still running when the limit passes is ended, and `ec` is set to `std::errc::timed_out`.
+   *
    * @param elevated Whether to run it elevated.
    * @param cmd The command line.
    * @param working_dir Directory it runs in.
    * @param env Its environment.
    * @param out Where its output goes, or `nullptr`.
-   * @param ec Set when it couldn't be started or waited for.
+   * @param ec Set when it couldn't be started or waited for, or didn't finish in time.
+   * @param timeout How long it may run, or zero for no limit.
    * @return Its exit code, or -1 when `ec` is set.
    */
-  int run_cmd_and_wait(bool elevated, const std::string &cmd, boost::filesystem::path &working_dir, const boost::process::v1::environment &env, FILE *out, std::error_code &ec);
+  int run_cmd_and_wait(bool elevated, const std::string &cmd, boost::filesystem::path &working_dir, const boost::process::v1::environment &env, FILE *out, std::error_code &ec, std::chrono::milliseconds timeout = std::chrono::milliseconds::zero());
 
   /**
    * @brief Determine the working directory to use for a command.

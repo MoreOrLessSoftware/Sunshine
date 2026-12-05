@@ -78,7 +78,7 @@
       "description": "Extra time to wait after the display is ready before the stream continues. Usually not needed.",
       "default": 0,
       "min": 0,
-      "max": 30,
+      "max": 20,
       "step": 1
     },
     {
