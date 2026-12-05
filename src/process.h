@@ -290,8 +290,9 @@ namespace proc {
    * @brief Run a preparation command and wait for it to exit.
    *
    * On Windows, a process started while the display configuration changes can fail to load its DLLs and exit with
-   * STATUS_DLL_INIT_FAILED before any of its code runs. The command is started again when that happens, up to
-   * three times in all.
+   * STATUS_DLL_INIT_FAILED before any of its code runs, or be stopped with STATUS_CONTROL_C_EXIT while it's still
+   * starting. The command is started again when that happens, up to three times in all. STATUS_CONTROL_C_EXIT counts
+   * only within 2 seconds of the start, so a command that had time to do its work isn't run twice.
    *
    * A process can also hang there instead, never running any of its code, so a command can be given a time limit.
    * One still running when the limit passes is ended, and `ec` is set to `std::errc::timed_out`.

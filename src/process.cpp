@@ -261,12 +261,17 @@ namespace proc {
 #ifdef _WIN32
     // STATUS_DLL_INIT_FAILED: the process ended before any of its code ran
     constexpr int dll_init_failed = static_cast<int>(0xC0000142);
+    // STATUS_CONTROL_C_EXIT: the process was stopped as if by Ctrl+C, which Sunshine never sends
+    constexpr int control_c_exit = static_cast<int>(0xC000013A);
+    // A command stopped that way sooner than this is taken to have been stopped while it was still starting
+    constexpr auto starting_time = 2s;
     constexpr int attempts = 3;
 #else
     constexpr int attempts = 1;
 #endif
     for (int attempt = 1;; ++attempt) {
       ec.clear();
+      [[maybe_unused]] const auto started = std::chrono::steady_clock::now();
       auto child = platf::run_command(elevated, true, cmd, working_dir, env, out, ec, nullptr);
       if (ec) {
         BOOST_LOG(error) << "Couldn't run ["sv << cmd << "]: System: "sv << ec.message();
@@ -291,6 +296,11 @@ namespace proc {
 #ifdef _WIN32
       if (ret == dll_init_failed && attempt < attempts) {
         BOOST_LOG(warning) << '[' << cmd << "] couldn't start because Windows couldn't load its DLLs, as can happen while the display changes; trying again"sv;
+        std::this_thread::sleep_for(500ms);
+        continue;
+      }
+      if (ret == control_c_exit && attempt < attempts && std::chrono::steady_clock::now() - started < starting_time) {
+        BOOST_LOG(warning) << '[' << cmd << "] was stopped while it was starting, as can happen while the display changes; trying again"sv;
         std::this_thread::sleep_for(500ms);
         continue;
       }

@@ -866,4 +866,22 @@ TEST_F(RunCmdAndWaitTest, StartsACommandAgainWhenItsDllsFailedToLoad) {
   EXPECT_FALSE(ec);
   EXPECT_EQ(3, runs());
 }
+
+TEST_F(RunCmdAndWaitTest, StartsACommandAgainWhenItWasStoppedWhileStarting) {
+  constexpr auto control_c_exit = static_cast<int>(0xC000013A);
+  std::error_code ec;
+  EXPECT_EQ(control_c_exit, run(counting_cmd(control_c_exit), ec));
+  EXPECT_FALSE(ec);
+  EXPECT_EQ(3, runs());
+}
+
+TEST_F(RunCmdAndWaitTest, DoesNotStartACommandAgainWhenItWasStoppedAfterStarting) {
+  constexpr auto control_c_exit = static_cast<int>(0xC000013A);
+  // Pinging 4 times takes about 3 seconds, past the time a command is taken to still be starting
+  const auto slow = std::format("cmd /c echo run>>{}& ping -n 4 127.0.0.1 >nul& exit /b {}", runs_file.string(), control_c_exit);
+  std::error_code ec;
+  EXPECT_EQ(control_c_exit, run(slow, ec));
+  EXPECT_FALSE(ec);
+  EXPECT_EQ(1, runs());
+}
 #endif
