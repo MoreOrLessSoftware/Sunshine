@@ -155,7 +155,7 @@
                   <a class="btn btn-sm btn-outline-primary" :href="'./api/traces/' + trace.name + '/zip'" :title="$t('troubleshooting.traces_download')">
                     <download :size="16" class="icon"></download>
                   </a>
-                  <button class="btn btn-sm" :class="selectedTraces.includes(trace.name) ? 'btn-danger' : 'btn-outline-danger'"
+                  <button class="btn btn-sm trace-select" :class="selectedTraces.includes(trace.name) ? 'btn-danger' : 'btn-outline-danger'"
                           :aria-pressed="selectedTraces.includes(trace.name)" :disabled="deletingTraces" @click="toggleTraceSelected(trace, $event)"
                           :title="$t('troubleshooting.traces_select_delete')">
                     <trash-2 :size="16" class="icon"></trash-2>
@@ -506,6 +506,8 @@
         toggleTraceSelected(trace, event) {
           if (this.selectedTraces.includes(trace.name)) {
             this.selectedTraces = this.selectedTraces.filter((name) => name !== trace.name);
+            // Drop focus, so the deselected button doesn't keep looking selected
+            event?.currentTarget?.blur();
             return;
           }
           const added = [trace.name];

@@ -3109,3 +3109,13 @@ p {
 .trace-delete-bar-spacer {
     height: 5rem;
 }
+
+/* On touch screens a tapped button keeps its hover look, and an outline delete button's hover looks
+   just like a selected one, so keep a deselected trace's button outlined there. */
+@media (hover: none) {
+    .trace-select.btn-outline-danger {
+        --bs-btn-hover-bg: transparent;
+        --bs-btn-hover-color: var(--bs-danger);
+        --bs-btn-hover-border-color: var(--bs-danger);
+    }
+}
