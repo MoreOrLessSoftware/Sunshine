@@ -129,7 +129,7 @@ See the upstream instructions: [docs/building.md](docs/building.md).
 
 ## Credits
 
-This is a fork of [LizardByte Sunshine](https://github.com/LizardByte/Sunshine), created by [Elia Zammuto](https://github.com/loki-47-6F-64) and maintained by [LizardByte](https://github.com/LizardByte) and its contributors. Video encoding with PyroWave uses [PyroWave](https://github.com/Themaister/pyrowave) by Hans-Kristian Arntzen.
+This is a fork of [LizardByte Sunshine](https://github.com/LizardByte/Sunshine), created by [Elia Zammuto](https://github.com/loki-47-6F-64) and maintained by [LizardByte](https://github.com/LizardByte) and its contributors. Video encoding with PyroWave uses [PyroWave](https://github.com/Themaister/pyrowave) by Hans-Kristian Arntzen. Its rate control, which keeps more fine detail at the same bitrate, is adapted from [Nonary](https://github.com/Nonary)'s patch in [Vibeshine](https://github.com/Nonary/vibeshine).
 
 The bundled plugins build on these projects:
 
