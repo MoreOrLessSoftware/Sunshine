@@ -22,6 +22,7 @@ namespace nvenc {
     disabled,  ///< Disable
     driver_decides,  ///< Let driver decide
     force_enabled,  ///< Force-enable
+    sequential,  ///< Encode the top and bottom halves of each frame one after the other on two encoders, for clients that decode them separately. See video_split.h.
   };
 
   /**

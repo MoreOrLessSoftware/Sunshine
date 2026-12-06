@@ -55,6 +55,14 @@ namespace {
       return {{}, frame_index, force_idr, false};
     }
 
+    bool submit_frame(std::uint64_t, bool) override {
+      return true;
+    }
+
+    nvenc::nvenc_encoded_frame finish_frame(const nvenc::nvenc_subframe_callback &) override {
+      return {};
+    }
+
     bool invalidate_ref_frames(std::uint64_t, std::uint64_t) override {
       return true;
     }

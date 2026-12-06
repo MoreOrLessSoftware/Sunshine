@@ -34,6 +34,7 @@ const config = ref(props.config)
         <option value="disabled">{{ $t('_common.disabled') }}</option>
         <option value="driver_decides">{{ $t('config.nvenc_split_encode_driver_decides_def') }}</option>
         <option value="enabled">{{ $t('_common.enabled') }}</option>
+        <option value="sequential">{{ $t('config.nvenc_split_encode_sequential') }}</option>
       </select>
       <div class="form-text">{{ $t('config.nvenc_split_encode_desc') }}</div>
     </div>

@@ -40,6 +40,7 @@ extern "C" {
 #include "system_tray.h"
 #include "thread_safe.h"
 #include "utility.h"
+#include "video_split.h"
 #include "video_subframe.h"
 
 constexpr int IDX_START_A = 0;  ///< Control-stream message index for the first stream-start packet.
@@ -759,6 +760,7 @@ namespace stream {
       {"chroma", video.chromaSamplingType ? "4:4:4" : "4:2:0"},
       {"slices_per_frame", video.slicesPerFrame},
       {"exact_slices", video.exactSlices},
+      {"split_frame", video.splitFrame},
       {"ref_frames", video.numRefFrames},
       {"intra_refresh", video.enableIntraRefresh != 0},
       {"send_rate_mbps", video.sendRateMbps},
@@ -1926,6 +1928,9 @@ namespace stream {
         inspect->packet.multiFecBlocks = (blockIndex << 4) | ((fec_blocks_needed - 1) << 6);
 
         inspect->packet.extraFlags = packet.ltr_frame ? NV_VIDEO_PACKET_EXTRA_FLAG_LTR_FRAME : 0;
+        if (packet.split_half >= 0) {
+          inspect->packet.extraFlags |= video::split::extra_flag;
+        }
         if (first_packet + x < record_starts.size() && record_starts[first_packet + x]) {
           inspect->packet.extraFlags |= ::pyrowave::records::extra_flag_record_start;
         }
@@ -2129,9 +2134,24 @@ namespace stream {
       int fec_blocks_needed;
       std::vector<size_t> block_sizes;
 
-      if (!packet.subframe_final) {
-        // The last block is kept for when the frame finishes
-        if (state.blocks_sent >= (int) video::subframe::blocks - 1) {
+      // A frame split into halves sends each in its own blocks: the top half in the first two,
+      // the bottom half in the rest. See video_split.h.
+      const bool split = packet.split_half >= 0;
+      const int last_block = split ? (int) video::split::last_block(packet.split_half) : (int) video::subframe::blocks - 1;
+      const bool flush = split ? packet.split_half_final : packet.subframe_final;
+      if (split && packet.split_half == 1 && state.blocks_sent <= (int) video::split::top_last_block) {
+        // The top half never went out, so this frame can't be sent
+        if (packet.subframe_final) {
+          state.frame_index = -1;
+          state.pending.clear();
+          state.trace.reset();
+        }
+        return;
+      }
+
+      if (!flush) {
+        // The last block is kept for when the frame, or its half, finishes
+        if (state.blocks_sent >= last_block) {
           return;
         }
 
@@ -2148,14 +2168,14 @@ namespace stream {
           BOOST_LOG(info) << "Sending video frames in parts while they encode"sv;
         }
       } else {
-        if (state.blocks_sent == 0) {
+        if (state.blocks_sent == 0 && !split) {
           // Nothing went out early, so the frame takes as many blocks as it needs like any other
           auto max_data_per_fec_block = max_data_shards_per_fec_block * payload_blocksize;
           fec_blocks_needed = std::clamp<int>((state.pending.size() + max_data_per_fec_block - 1) / max_data_per_fec_block, 1, MAX_FEC_BLOCKS);
         } else {
           fec_blocks_needed = video::subframe::blocks;
         }
-        const auto blocks_left = static_cast<std::size_t>(fec_blocks_needed - state.blocks_sent);
+        const auto blocks_left = static_cast<std::size_t>((split ? last_block + 1 : fec_blocks_needed) - state.blocks_sent);
 
         if (session->config.monitor.videoFormat == 2) {
           // AV1 decoders don't skip the zeros after the frame, so it ends with a padding OBU

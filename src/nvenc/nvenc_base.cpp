@@ -263,7 +263,9 @@ namespace NVENC_NAMESPACE {
     }
 
     using enum ::nvenc::nvenc_split_frame_encoding;
-    if (config.split_frame_encoding == disabled) {
+    if (config.split_frame_encoding == disabled || config.split_frame_encoding == sequential) {
+      // Frames split into halves are split by us (see video_split.h), and whole frames sent
+      // with that setting aren't split at all
       init_params.splitEncodeMode = NV_ENC_SPLIT_DISABLE_MODE;
     } else if (config.split_frame_encoding == force_enabled) {
       init_params.splitEncodeMode = NV_ENC_SPLIT_AUTO_FORCED_MODE;
@@ -773,6 +775,13 @@ namespace NVENC_NAMESPACE {
   }
 
   void nvenc_base::destroy_encoder() {
+    if (pending_frame.active) {
+      if (nvenc_failed(nvenc->nvEncUnmapInputResource(encoder, pending_frame.mapped_input))) {
+        BOOST_LOG(error) << "NvEnc: NvEncUnmapInputResource() failed: " << last_nvenc_error_string;
+      }
+      pending_frame.active = false;
+      pending_frame.mapped_input = nullptr;
+    }
     if (output_bitstream) {
       if (nvenc_failed(nvenc->nvEncDestroyBitstreamBuffer(encoder, output_bitstream))) {
         BOOST_LOG(error) << "NvEnc: NvEncDestroyBitstreamBuffer() failed: " << last_nvenc_error_string;
@@ -874,16 +883,28 @@ namespace NVENC_NAMESPACE {
   }
 
   ::nvenc::nvenc_encoded_frame nvenc_base::encode_frame(uint64_t frame_index, bool force_idr, const ::nvenc::nvenc_subframe_callback &on_subframe) {
-    if (!encoder) {
+    if (!submit_frame(frame_index, force_idr)) {
       return {};
+    }
+    return finish_frame(on_subframe);
+  }
+
+  bool nvenc_base::submit_frame(uint64_t frame_index, bool force_idr) {
+    if (!encoder) {
+      return false;
     }
 
     assert(registered_input_buffer);
     assert(output_bitstream);
 
+    // A frame submitted earlier and never collected is dropped
+    if (pending_frame.active) {
+      finish_frame();
+    }
+
     if (!synchronize_input_buffer()) {
       BOOST_LOG(error) << "NvEnc: failed to synchronize input buffer";
-      return {};
+      return false;
     }
 
     NV_ENC_MAP_INPUT_RESOURCE mapped_input_buffer = {.version = NV_ENC_MAP_INPUT_RESOURCE_VER};
@@ -891,7 +912,7 @@ namespace NVENC_NAMESPACE {
 
     if (nvenc_failed(nvenc->nvEncMapInputResource(encoder, &mapped_input_buffer))) {
       BOOST_LOG(error) << "NvEnc: NvEncMapInputResource() failed: " << last_nvenc_error_string;
-      return {};
+      return false;
     }
     auto unmap_guard = util::fail_guard([&] {
       if (nvenc_failed(nvenc->nvEncUnmapInputResource(encoder, mapped_input_buffer.mappedResource))) {
@@ -912,17 +933,40 @@ namespace NVENC_NAMESPACE {
 
     if (nvenc_failed(nvenc->nvEncEncodePicture(encoder, &pic_params))) {
       BOOST_LOG(error) << "NvEnc: NvEncEncodePicture() failed: " << last_nvenc_error_string;
+      return false;
+    }
+
+    // The input stays mapped until the frame is collected
+    unmap_guard.disable();
+    pending_frame.active = true;
+    pending_frame.frame_index = frame_index;
+    pending_frame.mapped_input = mapped_input_buffer.mappedResource;
+
+    // A frame's type goes out with its first part, so it must be known before encoding. With
+    // no automatic IDR frames, a frame is IDR when one is forced and for the first frame.
+    pending_frame.idr = force_idr || !encoder_state.first_frame_encoded;
+    return true;
+  }
+
+  ::nvenc::nvenc_encoded_frame nvenc_base::finish_frame(const ::nvenc::nvenc_subframe_callback &on_subframe) {
+    if (!pending_frame.active) {
       return {};
     }
+
+    const auto frame_index = pending_frame.frame_index;
+    pending_frame.active = false;
+    auto unmap_guard = util::fail_guard([&] {
+      if (nvenc_failed(nvenc->nvEncUnmapInputResource(encoder, pending_frame.mapped_input))) {
+        BOOST_LOG(error) << "NvEnc: NvEncUnmapInputResource() failed: " << last_nvenc_error_string;
+      }
+      pending_frame.mapped_input = nullptr;
+    });
 
     ::nvenc::nvenc_encoded_frame encoded_frame;
     encoded_frame.after_ref_frame_invalidation = encoder_state.rfi_needs_confirmation;
 
     if (encoder_params.subframe) {
-      // A frame's type goes out with its first part, so it must be known before encoding. With
-      // no automatic IDR frames, a frame is IDR when one is forced and for the first frame.
-      const bool idr = force_idr || !encoder_state.first_frame_encoded;
-      if (!read_bitstream_in_slices(frame_index, encoded_frame, on_subframe, idr)) {
+      if (!read_bitstream_in_slices(frame_index, encoded_frame, on_subframe, pending_frame.idr)) {
         return {};
       }
     } else {

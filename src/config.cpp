@@ -105,6 +105,9 @@ namespace config {
       if (preset == "enabled") {
         return force_enabled;
       }
+      if (preset == "sequential") {
+        return sequential;
+      }
       BOOST_LOG(warning) << "config: unknown nvenc_split_encode value: " << preset;
       return driver_decides;
     }

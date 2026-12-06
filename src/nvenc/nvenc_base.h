@@ -68,6 +68,21 @@ namespace NVENC_NAMESPACE {
     ::nvenc::nvenc_encoded_frame encode_frame(uint64_t frame_index, bool force_idr, const ::nvenc::nvenc_subframe_callback &on_subframe = {}) override;
 
     /**
+     * @brief Start encoding the next frame using platform-specific input surface, without waiting for it.
+     * @param frame_index Frame index that uniquely identifies the frame, as for `encode_frame()`.
+     * @param force_idr Whether to encode frame as forced IDR.
+     * @return `true` on success, `false` on error.
+     */
+    bool submit_frame(uint64_t frame_index, bool force_idr) override;
+
+    /**
+     * @brief Wait for the frame `submit_frame()` started.
+     * @param on_subframe Optional. Called as slices finish when sub-frame readback is enabled.
+     * @return Encoded frame, empty on error or when no frame was submitted.
+     */
+    ::nvenc::nvenc_encoded_frame finish_frame(const ::nvenc::nvenc_subframe_callback &on_subframe = {}) override;
+
+    /**
      * @brief Perform reference frame invalidation (RFI) procedure.
      * @param first_frame First frame index of the invalidation range.
      * @param last_frame Last frame index of the invalidation range.
@@ -421,6 +436,16 @@ namespace NVENC_NAMESPACE {
       uint32_t current_kbps = 0;  ///< Bitrate the encoder targets.
     } reconfigure_state;
     std::vector<uint32_t> slice_offsets;  ///< Receives slice offsets during sub-frame readback, one entry per macroblock as the API requires.
+
+    /**
+     * @brief The frame `submit_frame()` started and `finish_frame()` hasn't collected yet.
+     */
+    struct {
+      bool active = false;  ///< Whether a frame is being encoded.
+      uint64_t frame_index = 0;  ///< The frame's index.
+      bool idr = false;  ///< Whether the frame is IDR, forced or the encoder's first.
+      NV_ENC_INPUT_PTR mapped_input = nullptr;  ///< The input surface mapped for the frame, unmapped once it is collected.
+    } pending_frame;
     std::unique_ptr<platf::high_precision_timer> poll_timer;  ///< Paces polling during sub-frame readback.
 
     struct {

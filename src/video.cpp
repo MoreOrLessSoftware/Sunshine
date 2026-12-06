@@ -39,6 +39,7 @@ extern "C" {
 #include "sync.h"
 #include "video.h"
 #include "video_bitrate.h"
+#include "video_split.h"
 #include "video_subframe.h"
 
 #ifdef _WIN32
@@ -635,6 +636,11 @@ namespace video {
       if (!device->nvenc->invalidate_ref_frames(first_frame, last_frame)) {
         force_idr = true;
       }
+
+      // Each half of a split frame has its own reference frames
+      if (device->nvenc_bottom && !device->nvenc_bottom->invalidate_ref_frames(first_frame, last_frame)) {
+        force_idr = true;
+      }
     }
 
     /**
@@ -647,6 +653,13 @@ namespace video {
     int set_bitrate(int bitrate_kbps) override {
       if (!device || !device->nvenc || bitrate_kbps <= 0) {
         return 0;
+      }
+
+      // The halves of split frames get half each
+      if (device->nvenc_bottom) {
+        const auto top = device->nvenc->set_bitrate(static_cast<std::uint32_t>(std::max(1, bitrate_kbps / 2)));
+        const auto bottom = device->nvenc_bottom->set_bitrate(static_cast<std::uint32_t>(std::max(1, bitrate_kbps - bitrate_kbps / 2)));
+        return top && bottom ? static_cast<int>(top + bottom) : 0;
       }
       return static_cast<int>(device->nvenc->set_bitrate(static_cast<std::uint32_t>(bitrate_kbps)));
     }
@@ -666,6 +679,65 @@ namespace video {
       auto result = device->nvenc->encode_frame(frame_index, force_idr, on_subframe);
       force_idr = false;
       return result;
+    }
+
+    /**
+     * @brief Whether frames are encoded as top and bottom halves. See video_split.h.
+     *
+     * @return True when the device has an encoder for each half.
+     */
+    bool split() const {
+      return device && device->nvenc && device->nvenc_bottom;
+    }
+
+    /**
+     * @brief Encode the next frame as its top and bottom halves. See video_split.h.
+     *
+     * @details Both halves are submitted before either is waited for, so the top half, submitted
+     *          first, is encoded first.
+     *
+     * @param frame_index Monotonic frame index assigned by the video pipeline.
+     * @param on_top_subframe Optional. Called as the top half's slices finish.
+     * @param on_top Called with the top half once it is encoded, before waiting for the bottom half.
+     * @param on_bottom_subframe Optional. Called as the bottom half's slices finish.
+     * @param bottom Receives the bottom half.
+     * @return True when both halves were encoded. Otherwise the next frame is an IDR frame.
+     */
+    bool encode_split_frame(uint64_t frame_index, const nvenc::nvenc_subframe_callback &on_top_subframe, const std::function<void(nvenc::nvenc_encoded_frame &)> &on_top, const nvenc::nvenc_subframe_callback &on_bottom_subframe, nvenc::nvenc_encoded_frame &bottom) {
+      if (!split()) {
+        return false;
+      }
+
+      const bool idr = force_idr;
+      force_idr = false;
+
+      // The halves' encoders must stay in step, so a half that fails takes the other with it
+      auto fail_guard = util::fail_guard([&]() {
+        force_idr = true;
+      });
+
+      if (!device->nvenc->submit_frame(frame_index, idr)) {
+        return false;
+      }
+      if (!device->nvenc_bottom->submit_frame(frame_index, idr)) {
+        device->nvenc->finish_frame();
+        return false;
+      }
+
+      auto top = device->nvenc->finish_frame(on_top_subframe);
+      if (top.data.empty()) {
+        device->nvenc_bottom->finish_frame();
+        return false;
+      }
+      on_top(top);
+
+      bottom = device->nvenc_bottom->finish_frame(on_bottom_subframe);
+      if (bottom.data.empty()) {
+        return false;
+      }
+
+      fail_guard.disable();
+      return true;
     }
 
   private:
@@ -2266,6 +2338,100 @@ namespace video {
   }
 
   /**
+   * @brief Encode one captured frame with NVENC as its top and bottom halves, and queue its
+   *        parts for transmission. See video_split.h.
+   *
+   * @details Every part is marked with the half it is from. Each half sends one early part,
+   *          once half of its slices are done when slices are read back as they finish, and a
+   *          last part when it is done. The network thread puts the top half in the frame's
+   *          first FEC blocks and the bottom half in the rest.
+   *
+   * @param frame_nr Monotonic frame index assigned by the video pipeline.
+   * @param session Active NVENC encoder session, encoding frames as halves.
+   * @param packets Output queue that receives the encoded parts.
+   * @param channel_data Platform or protocol state attached to the packets.
+   * @param frame_timestamp Capture timestamp associated with the encoded frame.
+   * @param trace Optional. The frame's trace, passed on with the first and last parts.
+   * @return 0 when packets are queued; nonzero when NVENC encoding fails.
+   */
+  int encode_nvenc_split(int64_t frame_nr, nvenc_encode_session_t &session, safe::mail_raw_t::queue_t<packet_t> &packets, void *channel_data, std::optional<std::chrono::steady_clock::time_point> frame_timestamp, frame_trace::trace_t *trace) {
+    int parts_sent = 0;
+    bool frame_idr = false;
+    bool frame_rfi = false;
+    size_t frame_bytes = 0;
+
+    // Sends what a half has encoded since its last part
+    auto send_part = [&](const std::vector<uint8_t> &data, size_t &bytes_sent, int half, bool half_final, bool idr, bool after_ref_frame_invalidation) {
+      std::vector<uint8_t> part(std::begin(data) + bytes_sent, std::end(data));
+      bytes_sent = data.size();
+
+      // The frame's type goes out with its first part
+      if (parts_sent == 0) {
+        frame_idr = idr;
+        frame_rfi = after_ref_frame_invalidation;
+      }
+
+      const bool final = half == 1 && half_final;
+      auto packet = std::make_unique<packet_raw_generic>(std::move(part), frame_nr, frame_idr);
+      packet->channel_data = channel_data;
+      packet->after_ref_frame_invalidation = frame_rfi;
+      packet->frame_timestamp = frame_timestamp;
+      packet->subframe_part = parts_sent++;
+      packet->subframe_final = final;
+      packet->subframe_ready = std::chrono::steady_clock::now();
+      packet->split_half = half;
+      packet->split_half_final = half_final;
+
+      // The first part carries the trace to the network thread, and the last part what is
+      // only known once the whole frame is encoded
+      if (trace && (packet->subframe_part == 0 || final)) {
+        if (final) {
+          trace->bytes = frame_bytes;
+          trace->idr = frame_idr;
+          trace->mark(frame_trace::point_e::encoded);
+        }
+        packet->trace = *trace;
+      }
+      packets->raise(std::move(packet));
+    };
+
+    size_t top_sent = 0;
+    size_t bottom_sent = 0;
+    bool top_early = false;
+    bool bottom_early = false;
+    auto on_top_subframe = [&](const std::vector<uint8_t> &data, uint32_t slices_done, uint32_t slices_total, bool idr, bool after_ref_frame_invalidation) {
+      if (!top_early && split::early_part_ready(slices_done, slices_total)) {
+        top_early = true;
+        send_part(data, top_sent, 0, false, idr, after_ref_frame_invalidation);
+      }
+    };
+    auto on_top = [&](nvenc::nvenc_encoded_frame &top) {
+      frame_bytes += top.data.size();
+      send_part(top.data, top_sent, 0, true, top.idr, top.after_ref_frame_invalidation);
+    };
+    auto on_bottom_subframe = [&](const std::vector<uint8_t> &data, uint32_t slices_done, uint32_t slices_total, bool idr, bool after_ref_frame_invalidation) {
+      if (!bottom_early && split::early_part_ready(slices_done, slices_total)) {
+        bottom_early = true;
+        send_part(data, bottom_sent, 1, false, idr, after_ref_frame_invalidation);
+      }
+    };
+
+    nvenc::nvenc_encoded_frame bottom;
+    if (!session.encode_split_frame(frame_nr, on_top_subframe, on_top, on_bottom_subframe, bottom)) {
+      BOOST_LOG(error) << "NvENC failed to encode frame " << frame_nr << " as halves";
+      return -1;
+    }
+
+    if (frame_nr != bottom.frame_index) {
+      BOOST_LOG(error) << "NvENC frame index mismatch " << frame_nr << " " << bottom.frame_index;
+    }
+
+    frame_bytes += bottom.data.size();
+    send_part(bottom.data, bottom_sent, 1, true, bottom.idr, bottom.after_ref_frame_invalidation);
+    return 0;
+  }
+
+  /**
    * @brief Encode one frame through NVENC and queue the resulting packet.
    *
    * @param frame_nr Monotonic frame index assigned by the video pipeline.
@@ -2277,6 +2443,10 @@ namespace video {
    * @return 0 when packets are queued; nonzero when NVENC encoding fails.
    */
   int encode_nvenc(int64_t frame_nr, nvenc_encode_session_t &session, safe::mail_raw_t::queue_t<packet_t> &packets, void *channel_data, std::optional<std::chrono::steady_clock::time_point> frame_timestamp, frame_trace::trace_t *trace) {
+    if (session.split()) {
+      return encode_nvenc_split(frame_nr, session, packets, channel_data, frame_timestamp, trace);
+    }
+
     // With sub-frame readback, groups of slices are sent as they finish, while the rest is
     // still encoding. See video_subframe.h.
     size_t bytes_sent = 0;

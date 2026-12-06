@@ -49,6 +49,7 @@ namespace video {
     int framerateUhz;  ///< Optional exact framerate in microhertz, e.g. 71.8317 as 71831700, finer than framerateX100. 0 when not provided.
     int sendRateMbps;  ///< Rate each frame's packets are sent at for this session: the client's request, or the host's video_send_rate. 0 when not set, which means the host's.
     bool exactSlices = false;  ///< The client asked for exactly slicesPerFrame slices: no extra ones to send frames in parts, which some decoders can't take.
+    bool splitFrame = false;  ///< The client can take H.264 and HEVC frames encoded as top and bottom halves. See video_split.h.
   };
 
   namespace amf {
@@ -605,6 +606,8 @@ namespace video {
     std::optional<std::chrono::steady_clock::time_point> frame_timestamp;  ///< Capture timestamp associated with the frame.
     int subframe_part = -1;  ///< Which part of a frame sent while it is encoded this is, from 0, or -1 for a whole frame. See video_subframe.h.
     bool subframe_final = false;  ///< Whether this is the last part of a frame sent in parts.
+    int split_half = -1;  ///< For a frame encoded as two halves (see video_split.h), which half this part is from: 0 for the top, 1 for the bottom. -1 otherwise.
+    bool split_half_final = false;  ///< Whether this is the last part of its half.
     std::chrono::steady_clock::time_point subframe_ready {};  ///< When the encoder handed over this part of a frame sent in parts.
     std::optional<frame_trace::trace_t> trace;  ///< Where a whole frame spent its time so far, when it was traced. See frame_trace.h.
     std::size_t pyrowave_packet_payload = 0;  ///< PyroWave in record framing: frame bytes per packet the frame was laid out on, or 0. See pyrowave_records.h.

@@ -64,6 +64,27 @@ namespace nvenc {
     virtual nvenc_encoded_frame encode_frame(std::uint64_t frame_index, bool force_idr, const nvenc_subframe_callback &on_subframe = {}) = 0;
 
     /**
+     * @brief Start encoding the next frame, without waiting for it. Collect it with finish_frame().
+     *
+     * @details Frames submitted to several encoders on one GPU are encoded in the order they
+     *          were submitted, so a frame split into halves is submitted to both encoders before
+     *          either is waited for. See video_split.h.
+     *
+     * @param frame_index Frame index that uniquely identifies the frame.
+     * @param force_idr Whether to encode the frame as a forced IDR.
+     * @return `true` on success, `false` on error.
+     */
+    virtual bool submit_frame(std::uint64_t frame_index, bool force_idr) = 0;
+
+    /**
+     * @brief Wait for the frame submit_frame() started.
+     *
+     * @param on_subframe Optional. Called as slices finish when the encoder hands them over early.
+     * @return Encoded frame, empty on error or when no frame was submitted.
+     */
+    virtual nvenc_encoded_frame finish_frame(const nvenc_subframe_callback &on_subframe = {}) = 0;
+
+    /**
      * @brief Invalidate reference frames in the requested range.
      *
      * @param first_frame First frame index of the invalidation range.

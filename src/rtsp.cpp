@@ -1177,6 +1177,7 @@ namespace rtsp_stream {
     args.try_emplace("x-ml-video.fecPercent"sv, "-1"sv);
     args.try_emplace("x-ml-video.sendRateMbps"sv, "0"sv);
     args.try_emplace("x-ml-video.exactSlices"sv, "0"sv);
+    args.try_emplace("x-ml-video.splitFrame"sv, "0"sv);
     args.try_emplace("x-ss-general.encryptionEnabled"sv, "0"sv);
     args.try_emplace("x-ss-video[0].chromaSamplingType"sv, "0"sv);
     args.try_emplace("x-ss-video[0].intraRefresh"sv, "0"sv);
@@ -1238,6 +1239,7 @@ namespace rtsp_stream {
       config.monitor.bitrate = (int) util::from_view(args.at("x-nv-vqos[0].bw.maximumBitrateKbps"sv));
       config.monitor.slicesPerFrame = (int) util::from_view(args.at("x-nv-video[0].videoEncoderSlicesPerFrame"sv));
       config.monitor.exactSlices = util::from_view(args.at("x-ml-video.exactSlices"sv)) != 0;
+      config.monitor.splitFrame = util::from_view(args.at("x-ml-video.splitFrame"sv)) != 0;
       config.monitor.numRefFrames = (int) util::from_view(args.at("x-nv-video[0].maxNumReferenceFrames"sv));
       config.monitor.encoderCscMode = (int) util::from_view(args.at("x-nv-video[0].encoderCscMode"sv));
       config.monitor.videoFormat = (int) util::from_view(args.at("x-nv-vqos[0].bitStreamFormat"sv));

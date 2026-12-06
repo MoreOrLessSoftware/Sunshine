@@ -2664,7 +2664,7 @@ supported on the current platform.
             @endcode</td>
     </tr>
     <tr>
-        <td rowspan="3">Choices</td>
+        <td rowspan="4">Choices</td>
         <td>disabled</td>
         <td>Disabled</td>
     </tr>
@@ -2675,6 +2675,17 @@ supported on the current platform.
     <tr>
         <td>enabled</td>
         <td>Enabled</td>
+    </tr>
+    <tr>
+        <td>sequential</td>
+        <td>Encode the top and bottom halves of each frame on two encoders, one after the other, and send each half as
+            its own stream within the frame: the top half in the frame's first two FEC blocks, the bottom half in the
+            last two. A client that decodes them on two decoders starts on the top half while the bottom half is still
+            being encoded and sent. This works on GPUs with a single NVENC unit, and costs no encoding time: on an
+            RTX 3080 at 4K the top half was done 2.8 ms before the bottom half, which finished when a whole frame
+            would have. Each half gets half the bitrate. Only used with H.264 and HEVC, and for clients that ask for
+            it (Moonlight mlsoft builds, when decoding with AMF); other clients get whole frames. The hardware
+            split above is turned off.</td>
     </tr>
 </table>
 
@@ -2692,9 +2703,11 @@ supported on the current platform.
             slices can ask for exactly its own slice count (Moonlight X does on Amlogic devices, whose HEVC
             decoder hangs or crashes on them); its frames are then encoded in that many slices and sent whole.
             @note{This option only applies when using NVENC [encoder](#encoder) with H.264 or HEVC, on GPUs that
-            support sub-frame readback. It turns off asynchronous encoding and
-            [split frame encoding](#nvenc_split_encode). Encoding in more slices costs a little compression
-            efficiency.}
+            support sub-frame readback. It turns off asynchronous encoding and the driver's
+            [split frame encoding](#nvenc_split_encode), but works with `sequential` halves: each half is encoded in
+            at least 8 slices and sent in two FEC blocks, one once half its slices are done and one when it
+            finishes. Without it, each half is sent once it is fully encoded. Encoding in more slices costs a little
+            compression efficiency.}
         </td>
     </tr>
     <tr>

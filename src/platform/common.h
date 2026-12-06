@@ -695,7 +695,8 @@ namespace platf {
      */
     virtual bool init_encoder(const video::config_t &client_config, const video::sunshine_colorspace_t &colorspace) = 0;
 
-    nvenc::nvenc_encoder *nvenc = nullptr;  ///< NVENC encoder instance owned by the encode device.
+    nvenc::nvenc_encoder *nvenc = nullptr;  ///< NVENC encoder instance owned by the encode device. Encodes the top half of frames split into halves.
+    nvenc::nvenc_encoder *nvenc_bottom = nullptr;  ///< When frames are encoded as halves, the encoder of the bottom half (see video_split.h). Null otherwise.
   };
 
   /**

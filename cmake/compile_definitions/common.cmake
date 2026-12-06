@@ -177,6 +177,7 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/video_colorspace.cpp"
         "${CMAKE_SOURCE_DIR}/src/video_colorspace.h"
         "${CMAKE_SOURCE_DIR}/src/video_subframe.h"
+        "${CMAKE_SOURCE_DIR}/src/video_split.h"
         "${CMAKE_SOURCE_DIR}/src/pyrowave_records.h"
         "${CMAKE_SOURCE_DIR}/src/video_bitrate.h"
         "${CMAKE_SOURCE_DIR}/src/video_level.h"

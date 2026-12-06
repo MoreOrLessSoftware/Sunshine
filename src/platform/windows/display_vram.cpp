@@ -31,6 +31,7 @@ extern "C" {
 #include "src/nvenc/nvenc_dynamic_factory.h"
 #include "src/pyrowave/pyrowave_d3d11.h"
 #include "src/video.h"
+#include "src/video_split.h"
 #include "src/video_subframe.h"
 #include "utf_utils.h"
 
@@ -1319,6 +1320,13 @@ namespace platf::dxgi {
         return false;
       }
 
+      if (buffer_format != pix_fmt_e::yuv444p16 && ::video::split::used(client_config, config::video.nv.split_frame_encoding)) {
+        if (init_split_encoders(client_config, colorspace)) {
+          return true;
+        }
+        BOOST_LOG(warning) << "NvEnc: couldn't encode frames as halves, encoding them whole"sv;
+      }
+
       if (!nvenc_d3d->create_encoder(config::video.nv, client_config, colorspace, buffer_format)) {
         return false;
       }
@@ -1330,16 +1338,90 @@ namespace platf::dxgi {
     /**
      * @brief Convert a captured D3D texture for NVENC encoding.
      *
+     * @details For frames encoded as halves, the frame is converted whole and its halves copied
+     *          into the two encoders' inputs.
+     *
      * @param img_base D3D image supplied by the capture backend.
      * @return Conversion status.
      */
     int convert(platf::img_t &img_base) override {
-      return base.convert(img_base);
+      const auto status = base.convert(img_base);
+      if (status != 0 || !split_texture) {
+        return status;
+      }
+
+      const UINT half_height = split_height / 2;
+      const D3D11_BOX top_box {0, 0, 0, split_width, half_height, 1};
+      const D3D11_BOX bottom_box {0, half_height, 0, split_width, split_height, 1};
+      base.device_ctx->CopySubresourceRegion(nvenc_d3d->get_input_texture(), 0, 0, 0, 0, split_texture.get(), 0, &top_box);
+      base.device_ctx->CopySubresourceRegion(nvenc_d3d_bottom->get_input_texture(), 0, 0, 0, 0, split_texture.get(), 0, &bottom_box);
+      return 0;
     }
 
   private:
+    /**
+     * @brief Create the encoders of the top and bottom halves of frames, and the texture frames
+     *        are converted into whole. See video_split.h.
+     *
+     * @param client_config Client stream configuration negotiated for this session.
+     * @param colorspace Colorimetry information used for conversion or encoding.
+     * @return True when both encoders and the texture are ready. Otherwise nothing is left
+     *         created, for the frames to be encoded whole.
+     */
+    bool init_split_encoders(const ::video::config_t &client_config, const ::video::sunshine_colorspace_t &colorspace) {
+      auto factory = nvenc::nvenc_dynamic_factory::get();
+      if (!factory) {
+        return false;
+      }
+      nvenc_d3d_bottom = factory->create_nvenc_d3d11_native(base.device.get());
+      if (!nvenc_d3d_bottom) {
+        return false;
+      }
+
+      auto fail_guard = util::fail_guard([&]() {
+        nvenc_d3d->destroy_encoder();
+        nvenc_d3d_bottom.reset();
+        split_texture.reset();
+        nvenc_bottom = nullptr;
+      });
+
+      const auto half_config = ::video::split::half_config(client_config);
+      if (!nvenc_d3d->create_encoder(config::video.nv, half_config, colorspace, buffer_format) ||
+          !nvenc_d3d_bottom->create_encoder(config::video.nv, half_config, colorspace, buffer_format)) {
+        return false;
+      }
+
+      // Frames are converted whole, into a texture like the encoders' inputs but twice as high
+      D3D11_TEXTURE2D_DESC desc;
+      nvenc_d3d->get_input_texture()->GetDesc(&desc);
+      desc.Height = client_config.height;
+      ID3D11Texture2D *texture = nullptr;
+      if (FAILED(base.device->CreateTexture2D(&desc, nullptr, &texture))) {
+        BOOST_LOG(error) << "NvEnc: couldn't create the texture frames split into halves are converted into"sv;
+        return false;
+      }
+      split_texture.reset(texture);
+      split_width = client_config.width;
+      split_height = client_config.height;
+
+      base.apply_colorspace(colorspace);
+      if (base.init_output(split_texture.get(), client_config.width, client_config.height) != 0) {
+        return false;
+      }
+
+      nvenc_bottom = nvenc_d3d_bottom.get();
+      fail_guard.disable();
+      BOOST_LOG(info) << "NvEnc: encoding frames as top and bottom halves of "sv << client_config.width << 'x' << half_config.height
+                      << " at "sv << half_config.bitrate << " kbps each"sv;
+      return true;
+    }
+
     d3d_base_encode_device base;
     std::unique_ptr<nvenc::nvenc_d3d11_interface> nvenc_d3d;
+    std::unique_ptr<nvenc::nvenc_d3d11_interface> nvenc_d3d_bottom;  ///< Encoder of the bottom half of frames split into halves.
+    texture2d_t split_texture;  ///< Frames split into halves are converted into this whole, then copied into each encoder's input.
+    UINT split_width = 0;  ///< Width of frames split into halves.
+    UINT split_height = 0;  ///< Height of frames split into halves, both halves together.
     platf::pix_fmt_e buffer_format = platf::pix_fmt_e::unknown;
   };
 

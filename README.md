@@ -59,7 +59,7 @@ Buttons that Sunshine adds to a Moonlight client's in-stream overlay menu. Each 
 
 - Frames are captured as soon as the desktop presents them, instead of on a fixed timer. The client sees steadier timestamps and less apparent jitter. This allows for native-like VRR frame pacing on the client with minimal frame buffering.
 - Frames are sent in parts while they encode, with a configurable send rate and finer slices, for NVENC and the AMF encoders. The client can ask for a send rate or opt out of sub-frame slices.  
-  **NOTE**: For NVENC, you can use either split-frame encoding or sub-frame encoding - not both at the same time. For cards with 2 encoders, split-frame encoding is likely the better choice.
+  **NOTE**: For NVENC, you can use either the driver's split-frame encoding or sub-frame encoding - not both at the same time. For cards with 2 encoders, split-frame encoding is likely the better choice. Sub-frame encoding works with [sequential halves](#sequential-halves).
 - When a game renders fewer frames than the stream's frame rate, the bitrate is raised to match, so the stream stays close to the bitrate the client asked for. Repeating frames can be turned off or tuned with `minimum_fps_target`.
 - Frame generation sometimes presents frames unevenly. With the **Frame cadence smoothing** setting, the repeating pattern is detected and each frame is stamped where even spacing would put it, so a client that shows frames by their timestamps shows no judder.  
   *If you're using MFG Unlocker with a 30-series card, set `Rtx30FlipMetering=0`*
@@ -68,6 +68,16 @@ Buttons that Sunshine adds to a Moonlight client's in-stream overlay menu. Each 
 
 > [!TIP]
 > Because frames are captured when they're presented rather than on the display's refresh, you can stream at a higher frame rate than your physical display or dummy HDMI plug supports - for example, 4K at 120 FPS from a 4K/60 Hz display, with proper frame pacing. Use the V-Sync Toggle plugin to turn off v-sync so the game isn't held to the display's refresh rate, and the RTSS Frame Limit plugin to cap it at the stream's frame rate. *Windows 11 hosts only*.
+
+### Sequential Halves
+
+A new **Split frame encoding** choice for NVENC, **Sequential halves (Moonlight mlsoft)** (`nvenc_split_encode = sequential`), for GPUs with a single NVENC unit. Each frame is encoded as a top half and a bottom half on two encoders, one after the other, and the top half is sent first. A client with two decoders starts on the top half while the bottom half is still being encoded and sent, so the whole frame is decoded sooner. Encoding takes about the same time as a whole frame.
+
+- H.264 and HEVC in 4:2:0. Each half gets half the bitrate.
+- Only for clients that ask for it: [MoreOrLessSoftware Moonlight PC](https://github.com/MoreOrLessSoftware/moonlight-qt#split-frame-decoding) when decoding with AMF. Other clients get whole frames.
+- Works with sub-frame encoding (`nvenc_subframe`), which sends each half in two parts while it encodes.
+
+On a Radeon 760M client streaming a game at 4K and 65 FPS with frames of about 440 KB, decoding after the last packet went from 7.8 ms to 4.3 ms, and capture to present from 19.2 ms to 16.3 ms, at a cost of about 0.35 ms on the host.
 
 ### AMF Direct Encoding
 
