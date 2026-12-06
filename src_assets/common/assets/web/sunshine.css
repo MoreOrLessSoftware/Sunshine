@@ -3091,6 +3091,56 @@ p {
     gap: 0.35rem;
 }
 
+.recommendation-none {
+    align-items: center;
+    color: var(--color-success);
+    display: flex;
+    font-size: 0.875rem;
+    gap: var(--spacing-sm);
+    margin: 0;
+}
+
+/* A plain link, not a button: no border, background or padding */
+.recommendation-others-toggle {
+    align-items: center;
+    background: none;
+    border: 0;
+    color: var(--bs-link-color);
+    cursor: pointer;
+    display: inline-flex;
+    font-size: 0.875rem;
+    gap: 0.35rem;
+    margin: var(--spacing-md) 0 var(--spacing-sm);
+    padding: 0;
+    text-decoration: none;
+}
+
+.recommendation-others-toggle:hover {
+    color: var(--bs-link-hover-color);
+    text-decoration: underline;
+}
+
+.recommendation-others-toggle:focus-visible {
+    border-radius: var(--radius-sm, 0.25rem);
+    outline: 2px solid var(--bs-link-color);
+    outline-offset: 2px;
+}
+
+/* Recommendations already followed or dismissed: quieter than the ones to act on */
+.recommendation-other {
+    background-color: transparent;
+}
+
+.recommendation-other .recommendation-icon {
+    background-color: var(--color-bg-subtle);
+    color: var(--color-text-muted);
+}
+
+.recommendation-other .badge {
+    font-size: 0.7rem;
+    vertical-align: middle;
+}
+
 /* Delete bar on the Troubleshooting page, pinned to the bottom while session traces are selected.
    The spacer gives the page room below its content so the bar never covers the last trace. */
 .trace-delete-bar {

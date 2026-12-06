@@ -1,21 +1,18 @@
 <template>
-  <div class="card my-4" v-if="items.length">
+  <div class="card my-4" v-if="config">
     <div class="card-body">
       <h2 id="recommendations">{{ $t('index.recommendations') }}</h2>
       <p>{{ $t('index.recommendations_desc') }}</p>
 
-      <div class="recommendation-list">
+      <div class="recommendation-list" v-if="items.length">
         <article class="recommendation" v-for="item in items" :key="item.id">
           <div class="recommendation-icon" aria-hidden="true">
-            <monitor v-if="item.id === 'virtual_display'" :size="21"></monitor>
-            <gauge v-else-if="item.id === 'vrr_minimum_fps'" :size="21"></gauge>
-            <cpu v-else-if="item.id === 'nvenc_latency' || item.id === 'amf_direct'" :size="21"></cpu>
-            <network v-else-if="item.id === 'video_send_rate'" :size="21"></network>
-            <gamepad-2 v-else :size="21"></gamepad-2>
+            <component :is="iconFor(item.id)" :size="21"></component>
           </div>
           <div class="recommendation-body">
             <h3>{{ $t(`index.rec_${item.id}_title`) }}</h3>
             <p>{{ $t(`index.rec_${item.id}_desc`) }}</p>
+            <p class="mt-1" v-if="item.note">{{ $t(item.note) }}</p>
             <ul class="recommendation-changes" v-if="item.changes && item.changes.length">
               <li v-for="change in item.changes" :key="change.key">
                 {{ $t(`config.${change.key}`) }}: <strong>{{ change.label }}</strong>
@@ -76,6 +73,48 @@
           </div>
         </article>
       </div>
+      <p class="recommendation-none" v-else>
+        <check-circle :size="18" class="icon flex-shrink-0"></check-circle>
+        {{ $t('index.rec_none_pending') }}
+      </p>
+
+      <!-- Recommendations already followed or dismissed, so a dismissed one can be brought back -->
+      <template v-if="others.length">
+        <button class="recommendation-others-toggle" type="button" :aria-expanded="showOthers"
+                aria-controls="recommendation-others" @click="showOthers = !showOthers">
+          <chevron-up v-if="showOthers" :size="16"></chevron-up>
+          <chevron-down v-else :size="16"></chevron-down>
+          {{ showOthers ? $t('index.rec_hide_others') : $t('index.rec_show_others', {count: others.length}) }}
+        </button>
+        <div id="recommendation-others" class="recommendation-list" v-if="showOthers">
+          <article class="recommendation recommendation-other" v-for="item in others" :key="item.id">
+            <div class="recommendation-icon" aria-hidden="true">
+              <component :is="iconFor(item.id)" :size="21"></component>
+            </div>
+            <div class="recommendation-body">
+              <h3>
+                {{ $t(`index.rec_${item.id}_title`) }}
+                <span class="badge ms-1" :class="item.done ? 'text-bg-success' : 'text-bg-secondary'">
+                  {{ $t(item.done ? 'index.rec_status_applied' : 'index.rec_status_dismissed') }}
+                </span>
+              </h3>
+              <p>{{ $t(`index.rec_${item.id}_desc`) }}</p>
+              <ul class="recommendation-changes" v-if="item.targets && item.targets.length">
+                <li v-for="target in item.targets" :key="target.key">
+                  {{ $t(`config.${target.key}`) }}: <strong>{{ target.label }}</strong>
+                </li>
+              </ul>
+              <div class="recommendation-actions">
+                <button v-if="!item.done" class="btn btn-outline-primary" type="button" @click="restore(item.id)">
+                  <rotate-ccw :size="15"></rotate-ccw>
+                  {{ $t('index.rec_restore') }}
+                </button>
+                <a v-if="item.href" class="btn btn-outline-secondary" :href="item.href">{{ $t('index.rec_review') }}</a>
+              </div>
+            </div>
+          </article>
+        </div>
+      </template>
     </div>
   </div>
 </template>
@@ -84,6 +123,8 @@
 import {
   AlertCircle,
   CheckCircle,
+  ChevronDown,
+  ChevronUp,
   Cpu,
   Download,
   Gamepad2,
@@ -91,6 +132,7 @@ import {
   Monitor,
   Network,
   RefreshCw,
+  RotateCcw,
 } from '@lucide/vue'
 import { apiFetch } from './fetch_utils'
 import { notify } from './Notification.vue'
@@ -169,6 +211,8 @@ export default {
   components: {
     AlertCircle,
     CheckCircle,
+    ChevronDown,
+    ChevronUp,
     Cpu,
     Download,
     Gamepad2,
@@ -176,6 +220,7 @@ export default {
     Monitor,
     Network,
     RefreshCw,
+    RotateCcw,
   },
   props: {
     /** The `/api/config` response, or null while it loads. */
@@ -196,72 +241,91 @@ export default {
       dismissed: [],
       plugins: null,
       results: {},
+      showOthers: false,
     }
   },
   computed: {
     /**
-     * The recommendations to show, leaving out dismissed ones and ones already followed.
+     * Every recommendation that applies to this host, whether or not it's followed.
      *
-     * @returns {object[]} Each recommendation's `id`, and for setting changes its `changes` and `href`.
+     * @returns {object[]} Each recommendation's `id`, `done` once what it recommends is already the case, and for
+     *          setting changes its `targets` (the recommended settings), `changes` (the ones that differ) and `href`.
      */
-    items() {
+    all() {
       if (!this.config) {
         return [];
       }
+      const c = this.config;
+      const windows = c.platform === 'windows';
+      const plugin = (id) => this.plugins && this.plugins.find((p) => p.id === id);
       const list = [];
-      // A card stays while its action runs, and then to show its result, even once what it recommends is done
-      const keepResult = (id) => !!this.results[id] || (typeof this.busy === 'string' && this.busy.startsWith(id));
+      const settings = (id, href, targets, extra = {}) => {
+        const changes = targets.filter((target) => !target.ok);
+        list.push({id, href, targets, changes, done: !changes.length, ...extra});
+      };
 
       // First: without any virtual gamepad driver, controllers from clients don't work at all
-      if (this.config.platform === 'windows' && (this.suggestXgpad || keepResult('xgpad'))) {
-        list.push({id: 'xgpad', href: './plugins'});
+      const xgpad = plugin('xgpad');
+      if (windows && (this.suggestXgpad || (xgpad && xgpad.installed))) {
+        list.push({id: 'xgpad', href: './plugins', done: !this.suggestXgpad});
       }
 
-      const virtualDisplay = this.plugins && this.plugins.find((p) => p.id === 'virtual-display');
-      if (this.config.platform === 'windows' && virtualDisplay && (!virtualDisplay.active || keepResult('virtual_display'))) {
-        list.push({id: 'virtual_display', href: './plugins'});
+      const virtualDisplay = plugin('virtual-display');
+      if (windows && virtualDisplay) {
+        list.push({id: 'virtual_display', href: './plugins', done: !!virtualDisplay.active});
       }
 
-      const minimumFps = this.config.minimum_fps_target;
-      if (`${minimumFps ?? 0}`.trim() !== '-1' || keepResult('vrr_minimum_fps')) {
-        list.push({
-          id: 'vrr_minimum_fps',
-          href: './config#minimum_fps_target',
-          changes: [{key: 'minimum_fps_target', value: -1, label: '-1'}],
-        });
+      const minimumFps = `${c.minimum_fps_target ?? 0}`.trim();
+      settings('vrr_minimum_fps', './config#minimum_fps_target', [
+        {key: 'minimum_fps_target', value: -1, label: '-1', ok: minimumFps === '-1'},
+      ]);
+
+      if (c.active_encoder === 'nvenc') {
+        const targets = this.nvencTargets();
+        const sequential = targets.some((target) => target.key === 'nvenc_split_encode' && target.value === 'sequential' && !target.ok);
+        settings('nvenc_latency', './config#nvenc_preset', targets, sequential ? {note: 'index.rec_nvenc_latency_sequential_note'} : {});
       }
 
-      if (this.config.active_encoder === 'nvenc') {
-        const changes = this.nvencChanges();
-        if (changes.length || keepResult('nvenc_latency')) {
-          list.push({id: 'nvenc_latency', href: './config#nvenc_preset', changes});
-        }
+      if (c.active_encoder === 'amdvce') {
+        settings('amf_direct', './config#amd_direct', this.amfTargets());
       }
 
-      if (this.config.active_encoder === 'amdvce') {
-        const changes = this.amfChanges();
-        if (changes.length || keepResult('amf_direct')) {
-          list.push({id: 'amf_direct', href: './config#amd_direct', changes});
-        }
+      const virtualhid = plugin('virtual-hid');
+      if (windows && c.virtualhid_driver_installed && virtualhid) {
+        list.push({id: 'virtualhid', href: './plugins', done: !!virtualhid.active});
       }
 
-      const virtualhid = this.plugins && this.plugins.find((p) => p.id === 'virtual-hid');
-      if (this.config.platform === 'windows' && this.config.virtualhid_driver_installed && virtualhid && (!virtualhid.active || keepResult('virtualhid'))) {
-        list.push({id: 'virtualhid', href: './plugins'});
-      }
+      // Last: only helps on a network faster than gigabit, which the host can't tell. Any rate other than the
+      // default counts as followed, and is shown as it's set.
+      const sendRate = `${c.video_send_rate ?? ''}`.trim();
+      const sendRateDefault = sendRate === '' || sendRate === `${DEFAULT_VIDEO_SEND_RATE}`;
+      settings('video_send_rate', './config#video_send_rate', [
+        sendRateDefault ?
+          {key: 'video_send_rate', value: FAST_NETWORK_VIDEO_SEND_RATE, label: `${FAST_NETWORK_VIDEO_SEND_RATE}`, ok: false} :
+          {key: 'video_send_rate', value: sendRate, label: sendRate, ok: true},
+      ]);
 
-      // Last: only helps on a network faster than gigabit, which the host can't tell
-      const sendRate = `${this.config.video_send_rate ?? ''}`.trim();
-      if (sendRate === '' || sendRate === `${DEFAULT_VIDEO_SEND_RATE}` || keepResult('video_send_rate')) {
-        list.push({
-          id: 'video_send_rate',
-          href: './config#video_send_rate',
-          changes: [{key: 'video_send_rate', value: FAST_NETWORK_VIDEO_SEND_RATE, label: `${FAST_NETWORK_VIDEO_SEND_RATE}`}],
-        });
-      }
+      return list;
+    },
 
+    /**
+     * The recommendations to act on: not followed yet and not dismissed. A card stays while its action runs, and then
+     * to show its result, even once what it recommends is done.
+     *
+     * @returns {object[]} Entries of `all`.
+     */
+    items() {
+      const keepResult = (id) => !!this.results[id] || (typeof this.busy === 'string' && this.busy.startsWith(id));
+      return this.all.filter((item) => keepResult(item.id) || (!item.done && !this.dismissed.includes(item.id)));
+    },
 
-      return list.filter((item) => !this.dismissed.includes(item.id));
+    /**
+     * The recommendations already followed or dismissed, listed under the ones to act on.
+     *
+     * @returns {object[]} Entries of `all`.
+     */
+    others() {
+      return this.all.filter((item) => !this.items.includes(item));
     },
   },
   created() {
@@ -291,53 +355,92 @@ export default {
     },
 
     /**
-     * The NVENC settings that differ from the lowest-latency ones.
+     * The icon of a recommendation's card.
      *
-     * @returns {object[]} Each setting's config `key`, the `value` to save and a `label` to show.
+     * @param {string} id The recommendation's id.
+     * @returns {string} The name of a registered icon component.
      */
-    nvencChanges() {
-      const c = this.config;
-      const t = (key) => this.$t(key);
-      const changes = [];
-      if (`${c.nvenc_preset ?? 1}` !== '1') {
-        changes.push({key: 'nvenc_preset', value: 1, label: `P1 ${t('config.nvenc_preset_1')}`});
+    iconFor(id) {
+      switch (id) {
+        case 'virtual_display':
+          return 'monitor';
+        case 'vrr_minimum_fps':
+          return 'gauge';
+        case 'nvenc_latency':
+        case 'amf_direct':
+          return 'cpu';
+        case 'video_send_rate':
+          return 'network';
+        default:
+          return 'gamepad-2';
       }
-      // Sending frames while they encode turns off split-frame encoding, which a GPU with several NVENC units
-      // gains more from, so it's only recommended for a GPU known to have one
-      if (Number(c.nvenc_engines) === 1 && !isTruthy(c.nvenc_subframe, false)) {
-        changes.push({key: 'nvenc_subframe', value: 'enabled', label: t('_common.enabled')});
-      }
-      if ((c.nvenc_twopass ?? 'quarter_res') !== 'disabled') {
-        changes.push({key: 'nvenc_twopass', value: 'disabled', label: t('config.nvenc_twopass_disabled')});
-      }
-      if (isTruthy(c.nvenc_spatial_aq, false)) {
-        changes.push({key: 'nvenc_spatial_aq', value: 'disabled', label: t('_common.disabled')});
-      }
-      if ((c.nvenc_split_encode ?? 'driver_decides') !== 'driver_decides') {
-        changes.push({key: 'nvenc_split_encode', value: 'driver_decides', label: t('config.nvenc_split_encode_driver_decides_def')});
-      }
-      return changes;
     },
 
     /**
-     * The AMD AMF settings that differ from AMF Direct with each AV1 and HEVC frame encoded in 4 parts, which
-     * AMF hands over as each finishes.
+     * The lowest-latency NVENC settings.
      *
-     * @returns {object[]} Each setting's config `key`, the `value` to save and a `label` to show.
+     * Split frame encoding depends on the GPU's NVENC units. The driver's split needs two or more, so on a GPU with
+     * one, Sequential halves is recommended: clients that decode the halves separately get each frame sooner, and the
+     * rest get whole frames as before. With two or more, the driver's split encodes faster. When the count isn't
+     * known yet, either is left as it is.
+     *
+     * @returns {object[]} Each setting's config `key`, the `value` to save, a `label` to show and `ok` when it's
+     *          already set that way.
      */
-    amfChanges() {
+    nvencTargets() {
       const c = this.config;
-      const changes = [];
-      if (!isTruthy(c.amd_direct, false)) {
-        changes.push({key: 'amd_direct', value: 'enabled', label: this.$t('_common.enabled')});
+      const t = (key) => this.$t(key);
+      const engines = Number(c.nvenc_engines) || 0;
+      const targets = [];
+      targets.push({key: 'nvenc_preset', value: 1, label: `P1 ${t('config.nvenc_preset_1')}`, ok: `${c.nvenc_preset ?? 1}` === '1'});
+      // Sending frames while they encode turns off the driver's split, which a GPU with several NVENC units gains
+      // more from, so it's only recommended for a GPU known to have one. It works with Sequential halves.
+      if (engines === 1) {
+        targets.push({key: 'nvenc_subframe', value: 'enabled', label: t('_common.enabled'), ok: isTruthy(c.nvenc_subframe, false)});
       }
-      if (`${c.amd_av1_tiles ?? 1}`.trim() !== '4') {
-        changes.push({key: 'amd_av1_tiles', value: 4, label: '4'});
+      targets.push({key: 'nvenc_twopass', value: 'disabled', label: t('config.nvenc_twopass_disabled'), ok: (c.nvenc_twopass ?? 'quarter_res') === 'disabled'});
+      targets.push({key: 'nvenc_spatial_aq', value: 'disabled', label: t('_common.disabled'), ok: !isTruthy(c.nvenc_spatial_aq, false)});
+
+      const split = c.nvenc_split_encode ?? 'driver_decides';
+      const sequential = {key: 'nvenc_split_encode', value: 'sequential', label: t('config.nvenc_split_encode_sequential')};
+      const driverDecides = {key: 'nvenc_split_encode', value: 'driver_decides', label: t('config.nvenc_split_encode_driver_decides_def')};
+      if (engines === 1) {
+        targets.push({...sequential, ok: split === 'sequential'});
+      } else if (engines === 0 && split === 'sequential') {
+        targets.push({...sequential, ok: true});
+      } else {
+        targets.push({...driverDecides, ok: split === 'driver_decides'});
       }
-      if (`${c.amd_hevc_slices ?? 1}`.trim() !== '4') {
-        changes.push({key: 'amd_hevc_slices', value: 4, label: '4'});
+      return targets;
+    },
+
+    /**
+     * AMF Direct with each AV1 and HEVC frame encoded in 4 parts, which AMF hands over as each finishes.
+     *
+     * @returns {object[]} Each setting's config `key`, the `value` to save, a `label` to show and `ok` when it's
+     *          already set that way.
+     */
+    amfTargets() {
+      const c = this.config;
+      return [
+        {key: 'amd_direct', value: 'enabled', label: this.$t('_common.enabled'), ok: isTruthy(c.amd_direct, false)},
+        {key: 'amd_av1_tiles', value: 4, label: '4', ok: `${c.amd_av1_tiles ?? 1}`.trim() === '4'},
+        {key: 'amd_hevc_slices', value: 4, label: '4', ok: `${c.amd_hevc_slices ?? 1}`.trim() === '4'},
+      ];
+    },
+
+    /**
+     * Show a dismissed recommendation again.
+     *
+     * @param {string} id The recommendation's id.
+     */
+    restore(id) {
+      this.dismissed = this.dismissed.filter((dismissed) => dismissed !== id);
+      try {
+        window.localStorage.setItem(DISMISSED_KEY, JSON.stringify(this.dismissed));
+      } catch {
+        // It's hidden again on the next visit
       }
-      return changes;
     },
 
     /**
