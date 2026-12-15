@@ -4544,6 +4544,9 @@ TEST_F(PluginsTest, RunScriptAsSunshineRunsTheCommandWithItsEnvironment) {
   EXPECT_TRUE(log.starts_with("before\n")) << log;
   EXPECT_TRUE(log.contains("from-the-env")) << log;
   EXPECT_TRUE(log.contains(root.filename().string())) << log;
+  // The variables are the script's alone: left in Sunshine's environment, they would reach every process it starts
+  // later, such as another session's trace ID reaching a client command
+  EXPECT_EQ(boost::this_process::environment().count("PLUGIN_TEST_VALUE"), 0);
 }
 
 TEST_F(PluginsTest, RunScriptAsSunshineStopsWhenAsked) {

@@ -1005,7 +1005,9 @@ namespace plugins {
      * @return Exit code of the script, or -1 when it could not run or was stopped.
      */
     int run_script(const std::string &command, bool elevated, const std::map<std::string, std::string> &env, const fs::path &working_dir, const fs::path &log_file, std::stop_token stop) {
-      auto proc_env = boost::this_process::environment();
+      // A copy: this_process::environment() is Sunshine's own, and assigning to it would leave the variables there for
+      // every process started later
+      boost::process::v1::environment proc_env = boost::this_process::environment();
       for (const auto &[name, value] : env) {
         proc_env[name] = value;
       }
@@ -2067,13 +2069,14 @@ namespace plugins {
   int run_script_as_sunshine(const std::string &command, bool, const std::map<std::string, std::string> &env, const std::filesystem::path &working_dir, const std::filesystem::path &log_file, std::stop_token stop) {
 #ifdef _WIN32
     // Wide throughout, as the start directory is
-    auto proc_env = boost::this_process::wenvironment();
+    // Copies, as in run_script: assigning to this_process's environment changes Sunshine's own
+    boost::process::v1::wenvironment proc_env = boost::this_process::wenvironment();
     for (const auto &[name, value] : env) {
       proc_env[utf_utils::from_utf8(name)] = utf_utils::from_utf8(value);
     }
     const auto native_command = utf_utils::from_utf8(command);
 #else
-    auto proc_env = boost::this_process::environment();
+    boost::process::v1::environment proc_env = boost::this_process::environment();
     for (const auto &[name, value] : env) {
       proc_env[name] = value;
     }

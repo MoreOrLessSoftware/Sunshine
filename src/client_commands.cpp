@@ -265,6 +265,10 @@ namespace client_commands {
       if (!context.session_trace_id.empty()) {
         env["SUNSHINE_SESSION_TRACE_ID"] = context.session_trace_id;
         env["SUNSHINE_SESSION_TRACE_DIR"] = context.session_trace_dir;
+      } else {
+        // Never another session's: a command from a connection that isn't traced must not tag its results with one
+        env.erase("SUNSHINE_SESSION_TRACE_ID");
+        env.erase("SUNSHINE_SESSION_TRACE_DIR");
       }
       for (const auto &[name, value] : command.env) {
         env[name] = value;

@@ -392,6 +392,35 @@ TEST_F(ClientCommandsTest, ScriptsGetTheClientAndApp) {
   EXPECT_EQ(text.substr(0, text.find_first_of("\r\n")), "Living Room|1234|Desktop|env");
 }
 
+TEST_F(ClientCommandsTest, ScriptsFromAConnectionThatIsntTracedGetNoTrace) {
+  // As if something had left an earlier session's trace in Sunshine's own environment
+  auto sunshine_env = boost::this_process::environment();
+  sunshine_env["SUNSHINE_SESSION_TRACE_ID"] = "EARLIER";
+  sunshine_env["SUNSHINE_SESSION_TRACE_DIR"] = "C:\\earlier";
+  auto out = dir_ / "trace.txt";
+  client_commands::command_t command {
+    .id = "trace",
+    .label = "Trace",
+    .type = client_commands::type_e::script,
+    .cmd = std::format("cmd.exe /c echo [%SUNSHINE_SESSION_TRACE_ID%]> \"{}\"", out.string()),
+    .working_dir = dir_.string(),
+  };
+  std::string error;
+  const auto result = client_commands::run(command, error, {"Living Room", "1234", "Desktop"});
+  sunshine_env.erase("SUNSHINE_SESSION_TRACE_ID");
+  sunshine_env.erase("SUNSHINE_SESSION_TRACE_DIR");
+  ASSERT_EQ(result, client_commands::run_result_e::ok) << error;
+
+  std::string text;
+  for (int i = 0; i < 100 && text.find('\n') == std::string::npos; i++) {
+    std::this_thread::sleep_for(50ms);
+    std::ifstream in {out};
+    text.assign(std::istreambuf_iterator<char>(in), {});
+  }
+  // cmd leaves an undefined variable as it was written
+  EXPECT_EQ(text.substr(0, text.find_first_of("\r\n")), "[%SUNSHINE_SESSION_TRACE_ID%]");
+}
+
 TEST_F(ClientCommandsTest, ScriptOutputGoesToTheLogFile) {
   auto log = dir_ / "logs" / "plugin.log";
   fs::create_directories(log.parent_path());
