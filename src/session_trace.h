@@ -86,14 +86,15 @@ namespace session_trace {
    * @brief Parts of a trace a client sends after the stream.
    */
   enum class part_e {
-    client_pacing,  ///< The client's per-frame pacing trace, a CSV.
+    client_pacing,  ///< The client's per-frame timing, a CSV in the frame timing format (see moonlight-common-c's docs/frame-timing.md).
+    client_events,  ///< The client's own record of what its frame pacer saw and did, kept for the client's tools.
     client_log,  ///< The client's log.
   };
 
   /**
    * @brief Find a part from the name the client gives it.
    *
-   * @param name Name such as `client-pacing`.
+   * @param name Name such as `client-pacing`, `client-events` or `client-log`.
    * @return The part, or nothing for a name that isn't one.
    */
   std::optional<part_e> parse_part(std::string_view name);
@@ -110,8 +111,9 @@ namespace session_trace {
    * @brief Get the file a part is stored in, inside the session's folder.
    *
    * @param part The part.
-   * @param segment Which segment of the part, for a pacing trace the client recorded in several. 0 is the first.
-   * @return File name such as `client-pacing.csv`, or `client-pacing-2.csv` for segment 2.
+   * @param segment Which segment of the part, for a trace the client recorded in several. 0 is the first.
+   * @return File name such as `client-pacing.csv`, or `client-pacing-2.csv` for segment 2 (`client-events.csv` and so on
+   *         for the client's events).
    */
   std::string part_file_name(part_e part, unsigned segment = 0);
 
@@ -120,7 +122,7 @@ namespace session_trace {
    *
    * @param part The part.
    * @param segment The segment.
-   * @return `true` for the first segment of any part, and up to max_segments of a pacing trace.
+   * @return `true` for the first segment of any part, and up to max_segments of a pacing or events trace.
    */
   bool is_valid_segment(part_e part, unsigned segment);
 

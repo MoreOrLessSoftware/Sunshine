@@ -145,6 +145,22 @@ TEST(SessionSummaryTest, ReadsSegmentsCommentsAndTheClockRate) {
   EXPECT_EQ(summary["host_clock_rate"]["seconds"], 31.2);
 }
 
+TEST(SessionSummaryTest, ReadsTheFrameTimingFormatInAnyColumnOrder) {
+  // As a client writing moonlight-common-c's frame timing format might: the required columns in its own order, with
+  // others of its own among them
+  const auto host = std::string {host_header} + host_row(1000, 5000, 6000, 8000);
+  const auto client = std::string {"# moonlight frame timing v1\n# session trace abc\n"} +
+                      "present_us,vsync_choice,capture_local_us,frame,last_packet_us,host_us,first_packet_us,decoded_us,arrival_us,frame_bytes\n" +
+                      "113000,4,100000,1,109500,1000,107000,111000,112000,5000\n";
+
+  const auto summary = session_trace::summarize(host, {client});
+  EXPECT_EQ(summary["matched_frames"], 1);
+  EXPECT_EQ(summary["stages"]["network_first_packet"]["p50_us"], 1000);
+  EXPECT_EQ(summary["stages"]["decode"]["p50_us"], 1500);
+  EXPECT_EQ(summary["stages"]["pacer_hold"]["p50_us"], 1000);
+  EXPECT_EQ(summary["stages"]["capture_to_present"]["p50_us"], 13000);
+}
+
 TEST(SessionSummaryTest, ListsTheTenWorstFrames) {
   std::string host {host_header};
   std::string client {client_header};

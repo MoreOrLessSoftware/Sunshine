@@ -188,11 +188,15 @@ namespace {
 TEST(SessionTraceNamesTest, PartsHaveNamesAndFiles) {
   EXPECT_EQ(session_trace::parse_part("client-pacing"), part_e::client_pacing);
   EXPECT_EQ(session_trace::parse_part("client-log"), part_e::client_log);
+  EXPECT_EQ(session_trace::parse_part("client-events"), part_e::client_events);
   EXPECT_EQ(session_trace::parse_part("host-frames"), std::nullopt);
   EXPECT_EQ(session_trace::parse_part(""), std::nullopt);
 
   EXPECT_EQ(session_trace::part_name(part_e::client_pacing), "client-pacing");
   EXPECT_EQ(session_trace::part_name(part_e::client_log), "client-log");
+  EXPECT_EQ(session_trace::part_name(part_e::client_events), "client-events");
+  EXPECT_EQ(session_trace::part_file_name(part_e::client_events), "client-events.csv");
+  EXPECT_EQ(session_trace::part_file_name(part_e::client_events, 3), "client-events-3.csv");
   EXPECT_EQ(session_trace::part_file_name(part_e::client_pacing), "client-pacing.csv");
   EXPECT_EQ(session_trace::part_file_name(part_e::client_pacing, 2), "client-pacing-2.csv");
   EXPECT_EQ(session_trace::part_file_name(part_e::client_log), "client.log");
@@ -205,6 +209,8 @@ TEST(SessionTraceNamesTest, OnlyPacingTracesHaveSegments) {
   EXPECT_FALSE(session_trace::is_valid_segment(part_e::client_pacing, session_trace::max_segments));
   EXPECT_TRUE(session_trace::is_valid_segment(part_e::client_log, 0));
   EXPECT_FALSE(session_trace::is_valid_segment(part_e::client_log, 1));
+  EXPECT_TRUE(session_trace::is_valid_segment(part_e::client_events, session_trace::max_segments - 1));
+  EXPECT_FALSE(session_trace::is_valid_segment(part_e::client_events, session_trace::max_segments));
 }
 
 TEST(SessionTraceNamesTest, SafeNameKeepsOnlyPlainCharacters) {
@@ -313,6 +319,24 @@ TEST_F(SessionTraceTest, StoresTheClientsParts) {
   EXPECT_EQ(parts["client-pacing"]["bytes"], 8);
   EXPECT_EQ(parts["client-log"]["file"], "client.log");
   EXPECT_EQ(parts["client-pacing-1"]["file"], "client-pacing-1.csv");
+}
+
+TEST_F(SessionTraceTest, StoresTheClientsEventsWithoutCompletingTheTrace) {
+  const auto recording = start();
+  ASSERT_TRUE(recording);
+
+  EXPECT_EQ(session_trace::store_upload(recording->id(), "cert-a", part_e::client_events, 0, compress("C,mode=1\n"), "deflate"), upload_result_e::stored);
+  EXPECT_EQ(session_trace::store_upload(recording->id(), "cert-a", part_e::client_events, 2, "F,1\n", ""), upload_result_e::stored);
+  EXPECT_EQ(read(recording->folder() / "client-events.csv"), "C,mode=1\n");
+  EXPECT_EQ(read(recording->folder() / "client-events-2.csv"), "F,1\n");
+
+  const auto parts = manifest(recording->folder())["parts"];
+  EXPECT_EQ(parts["client-events"]["file"], "client-events.csv");
+  EXPECT_EQ(parts["client-events-2"]["file"], "client-events-2.csv");
+
+  // Only the log, the last part, completes it: the log can still come
+  EXPECT_EQ(session_trace::store_upload(recording->id(), "cert-a", part_e::client_log, 0, "log\n", ""), upload_result_e::stored);
+  EXPECT_EQ(read(recording->folder() / "client.log"), "log\n");
 }
 
 TEST_F(SessionTraceTest, AcceptsGzipAndIdentity) {

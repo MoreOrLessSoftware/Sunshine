@@ -1713,8 +1713,10 @@ namespace nvhttp {
   /**
    * @brief Store a part of a session's trace that the client sends once the stream ends.
    *
-   * The query names the trace with `id` and the part with `part` (`client-pacing` or `client-log`), and for a pacing
-   * trace the client recorded in several, which `segment` it is (0 when not given). The body is the
+   * The query names the trace with `id` and the part with `part` (`client-pacing`, `client-events` or `client-log`),
+   * and for a trace the client recorded in several, which `segment` it is (0 when not given). `client-pacing` is in
+   * the frame timing format (moonlight-common-c's docs/frame-timing.md); `client-events` is the client's own trace,
+   * kept for its tools. The body is the
    * part, compressed when the request has a `Content-Encoding` of `deflate` or `gzip`. Only the client that launched
    * the session may send its parts, until a while after it ends.
    *

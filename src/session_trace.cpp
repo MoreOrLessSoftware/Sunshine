@@ -252,6 +252,9 @@ namespace session_trace {
     if (name == "client-pacing") {
       return part_e::client_pacing;
     }
+    if (name == "client-events") {
+      return part_e::client_events;
+    }
     if (name == "client-log") {
       return part_e::client_log;
     }
@@ -259,18 +262,27 @@ namespace session_trace {
   }
 
   std::string_view part_name(part_e part) {
-    return part == part_e::client_pacing ? "client-pacing" : "client-log";
+    switch (part) {
+      case part_e::client_pacing:
+        return "client-pacing";
+      case part_e::client_events:
+        return "client-events";
+      case part_e::client_log:
+        break;
+    }
+    return "client-log";
   }
 
   std::string part_file_name(part_e part, unsigned segment) {
     if (part == part_e::client_log) {
       return "client.log";
     }
-    return segment == 0 ? "client-pacing.csv" : std::format("client-pacing-{}.csv", segment);
+    const auto name = part_name(part);
+    return segment == 0 ? std::format("{}.csv", name) : std::format("{}-{}.csv", name, segment);
   }
 
   bool is_valid_segment(part_e part, unsigned segment) {
-    return segment == 0 || (part == part_e::client_pacing && segment < max_segments);
+    return segment == 0 || (part != part_e::client_log && segment < max_segments);
   }
 
   std::string safe_name(std::string_view text, std::size_t max_length) {
@@ -539,7 +551,7 @@ namespace session_trace {
     lock.unlock();
     if (part == part_e::client_pacing) {
       write_summary(folder);
-    } else {
+    } else if (part == part_e::client_log) {
       complete(trace_id, folder);
     }
     return upload_result_e::stored;

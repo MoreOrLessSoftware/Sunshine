@@ -356,7 +356,8 @@ namespace session_trace {
       return false;
     }
 
-    // client-pacing.csv, then client-pacing-1.csv and on, while they're there
+    // client-pacing.csv, then client-pacing-1.csv and on, while they're there. They're in the frame timing format
+    // (moonlight-common-c's docs/frame-timing.md), whose columns are found by name.
     std::vector<std::string> client;
     for (unsigned segment = 0;; ++segment) {
       const auto name = segment == 0 ? std::string {"client-pacing.csv"} : "client-pacing-" + std::to_string(segment) + ".csv";

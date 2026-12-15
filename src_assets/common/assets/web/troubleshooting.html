@@ -568,6 +568,10 @@
           if (trace.manifest.client_requested) {
             const received = trace.manifest.parts || {};
             parts.push({ name: 'client-pacing', present: !!received['client-pacing'] });
+            // Only some clients keep an events trace, so it's listed when one came
+            if (received['client-events']) {
+              parts.push({ name: 'client-events', present: true });
+            }
             parts.push({ name: 'client-log', present: !!received['client-log'] });
           }
           return parts;
