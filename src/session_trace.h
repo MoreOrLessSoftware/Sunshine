@@ -276,7 +276,9 @@ namespace session_trace {
    * @param body The part as sent.
    * @param content_encoding The request's `Content-Encoding`: empty or `identity` as is, `deflate` or `gzip` compressed.
    * @param now The current time, to check the upload window.
-   * @return What became of it. A stored pacing trace also has the session summarized. See write_summary().
+   * @return What became of it. A stored pacing trace also has the session summarized, once the session has ended:
+   *         a part sent before the host saw the stream end waits for it, as frames are still being logged. See
+   *         write_summary().
    */
   upload_result_e store_upload(std::string_view id, std::string_view client_cert, part_e part, unsigned segment, std::string_view body, std::string_view content_encoding, std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
 
@@ -298,9 +300,10 @@ namespace session_trace {
   /**
    * @brief Called once a session's trace is complete, on a thread of its own.
    *
-   * @details A trace is complete once the client's log came, the last part it sends; when the session ends, if the
-   *          client didn't ask for the trace and so sends nothing; or once the upload window has passed after the
-   *          end. Each session's trace is complete once. The arguments are the session's folder and its ID.
+   * @details A trace is complete once the client's log came, the last part it sends, and the session ended; when
+   *          the session ends, if the client didn't ask for the trace and so sends nothing; or once the upload
+   *          window has passed after the end. Each session's trace is complete once. The arguments are the
+   *          session's folder and its ID.
    */
   using complete_callback_t = std::function<void(const std::filesystem::path &folder, const std::string &id)>;
 

@@ -37,6 +37,8 @@ namespace session_trace {
       std::string client_cert;  ///< PEM certificate of the client that may send parts.
       nlohmann::json manifest;  ///< The session's description, as written to its folder.
       std::optional<std::chrono::steady_clock::time_point> ended;  ///< When the session ended, if it has.
+      bool pacing_received = false;  ///< Whether the client's pacing trace has come, to summarize once the session ends.
+      bool log_received = false;  ///< Whether the client's log has come, to complete the trace once the session ends.
     };
 
     std::mutex store_mutex;  ///< Guards the store, the completed sessions and the callback.
@@ -378,6 +380,8 @@ namespace session_trace {
 
     const auto now = std::chrono::system_clock::now();
     bool client_sends_parts = false;
+    bool pacing_received = false;
+    bool log_received = false;
     {
       std::lock_guard lock {store_mutex};
       if (auto it = store.find(_id); it != store.end()) {
@@ -387,12 +391,19 @@ namespace session_trace {
         it->second.manifest["host_frames"] = rows;
         write_manifest(it->second);
         client_sends_parts = it->second.manifest.value("client_requested", false);
+        pacing_received = it->second.pacing_received;
+        log_received = it->second.log_received;
       }
+    }
+
+    // Parts the client sent before the stream ended here waited for the whole frame log
+    if (pacing_received) {
+      write_summary(_folder);
     }
 
     // A client that asked for the trace sends its parts once the stream ends, the log last. Otherwise nothing more
     // is coming, and a client that never sends its log has had its chance once the upload window has passed.
-    if (!client_sends_parts) {
+    if (!client_sends_parts || log_received) {
       complete(_id, _folder);
       return;
     }
@@ -545,13 +556,20 @@ namespace session_trace {
     write_manifest(entry);
 
     // With the client's pacing trace, where frames spent their time can be worked out. The log is the last part
-    // the client sends, which completes the trace.
+    // the client sends, which completes the trace. A client can send them before the host has seen the stream
+    // end, while frames are still being logged: then the session's end does both, with the whole frame log.
+    if (part == part_e::client_pacing) {
+      entry.pacing_received = true;
+    } else if (part == part_e::client_log) {
+      entry.log_received = true;
+    }
+    const bool ended = entry.ended.has_value();
     const auto folder = entry.folder;
     const auto trace_id = it->first;
     lock.unlock();
-    if (part == part_e::client_pacing) {
+    if (ended && part == part_e::client_pacing) {
       write_summary(folder);
-    } else if (part == part_e::client_log) {
+    } else if (ended && part == part_e::client_log) {
       complete(trace_id, folder);
     }
     return upload_result_e::stored;

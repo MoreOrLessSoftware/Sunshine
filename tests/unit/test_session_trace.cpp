@@ -627,6 +627,35 @@ TEST_F(SessionTraceTest, IsCompleteOnceTheClientsLogArrives) {
   EXPECT_EQ(completions.wait(2, 100ms).size(), 1);
 }
 
+TEST_F(SessionTraceTest, WaitsForTheSessionsEndWhenTheClientSendsFirst) {
+  // A client can stop the stream and send its parts before the host sees the stream end, while frames are still
+  // being logged: the summary and completion wait for the end, so they have every frame
+  completions_t completions;
+  session_trace::set_completion_delay_for_testing(1h);
+  const auto recording = start();
+  ASSERT_TRUE(recording);
+  for (int i = 0; i < 5; ++i) {
+    recording->add_frame(sent_frame(i));
+  }
+  EXPECT_EQ(session_trace::store_upload(recording->id(), "cert-a", part_e::client_pacing, 0, "frame,host_us\n1,0\n", ""), upload_result_e::stored);
+  EXPECT_EQ(session_trace::store_upload(recording->id(), "cert-a", part_e::client_log, 0, "log", ""), upload_result_e::stored);
+  EXPECT_FALSE(fs::exists(recording->folder() / "summary.json"));
+  EXPECT_TRUE(completions.wait(1, 100ms).empty());
+
+  for (int i = 5; i < 8; ++i) {
+    recording->add_frame(sent_frame(i));
+  }
+  recording->finish();
+
+  // At once, not after the upload window: the client's log already came
+  const auto calls = completions.wait(1);
+  ASSERT_EQ(calls.size(), 1);
+  EXPECT_EQ(calls[0].second, recording->id());
+  std::ifstream file {recording->folder() / "summary.json", std::ios::binary};
+  ASSERT_TRUE(file);
+  EXPECT_EQ(nlohmann::json::parse(file)["host_frames"], 8);
+}
+
 TEST_F(SessionTraceTest, IsCompleteAfterTheUploadWindowWithoutTheClientsLog) {
   completions_t completions;
   session_trace::set_completion_delay_for_testing(10ms);
