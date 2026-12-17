@@ -139,6 +139,18 @@ function Get-RtssClientLimit {
     if ($fpsX1000 % 1000 -eq 0) {
         return @{ limit = [int]($fpsX1000 / 1000); denominator = 1 }
     }
+
+    # RTSS drops the fraction of a microsecond from the frame time: 119.948 FPS, 8336.95 us, runs at 8336 us.
+    # When that isn't the nearest microsecond, use the closest limit that gives the nearest one (119.947 for 8337 us).
+    $frameTimeUs = [long][Math]::Round(1e9 / $fpsX1000)
+    if ([Math]::Floor(1e9 / $fpsX1000) -ne $frameTimeUs) {
+        $nearestX1000 = [long][Math]::Floor(1e9 / $frameTimeUs)
+        # At low rates a thousandth of a frame can be more than a microsecond, and miss it
+        if ([Math]::Floor(1e9 / $nearestX1000) -eq $frameTimeUs) {
+            $fpsX1000 = $nearestX1000
+        }
+    }
+
     if ($fpsX1000 % 10 -eq 0) {
         return @{ limit = [int]($fpsX1000 / 10); denominator = 100 }
     }
