@@ -12,14 +12,6 @@
       <h1>{{ $t('troubleshooting.troubleshooting') }}</h1>
       <Version-Badge></Version-Badge>
     </div>
-    <!-- Virtual input drivers are managed by plugins -->
-    <div class="alert alert-secondary d-flex align-items-center gap-2 my-4" v-if="platform === 'windows'">
-      <gamepad-2 :size="18" class="icon flex-shrink-0"></gamepad-2>
-      <span>
-        {{ $t('troubleshooting.virtual_input_plugins') }}
-        <a href="./plugins">{{ $t('troubleshooting.open_plugins') }}</a>
-      </span>
-    </div>
     <!-- End the current session, restore the displays or restart Sunshine -->
     <div class="card my-4">
       <div class="card-body">
@@ -318,7 +310,6 @@
       ChevronsUp,
       Copy,
       Download,
-      Gamepad2,
       MonitorCheck,
       RefreshCw,
       RotateCcw,
@@ -340,7 +331,6 @@
         ChevronsUp,
         Copy,
         Download,
-        Gamepad2,
         MonitorCheck,
         RefreshCw,
         RotateCcw,
