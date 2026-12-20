@@ -1294,9 +1294,11 @@ namespace confighttp {
   }
 
   /**
-   * @brief Close the currently running application.
+   * @brief End the current session: disconnect its clients, close the running application and restore the display.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
+   *
+   * The session ends in the background. The response's `ending` is `false` when there was no session to end.
    *
    * @api_examples{/api/apps/close| POST| null}
    */
@@ -1312,10 +1314,12 @@ namespace confighttp {
 
     print_req(request);
 
-    proc::proc.terminate();
+    const bool ending = nvhttp::end_session();
+    BOOST_LOG(info) << (ending ? "Ending the current session from the web UI"sv : "No session to end from the web UI"sv);
 
     nlohmann::json output_tree;
     output_tree["status"] = true;
+    output_tree["ending"] = ending;
     send_response(response, output_tree);
   }
 

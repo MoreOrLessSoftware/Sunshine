@@ -19,3 +19,10 @@ TEST(NvhttpQuitSession, LeavesNothingRunningWhenIdle) {
   EXPECT_EQ(proc::proc.running(), 0);
   EXPECT_EQ(rtsp_stream::session_count(), 0);
 }
+
+TEST(NvhttpEndSession, ReportsNothingToEndWhenIdle) {
+  ASSERT_EQ(proc::proc.running(), 0);
+  ASSERT_EQ(rtsp_stream::session_count(), 0);
+
+  EXPECT_FALSE(nvhttp::end_session());
+}

@@ -298,6 +298,8 @@ protected:
     };
 
     // Add a route to test getPage (requires auth)
+    server->resource["^/close-app-test$"]["POST"] = confighttp::closeApp;
+
     server->resource["^/page-test$"]["GET"] = [](
                                                 const std::shared_ptr<SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> &response,
                                                 const std::shared_ptr<SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> &request
@@ -518,6 +520,7 @@ INSTANTIATE_TEST_SUITE_P(
     endpoint_request_t {"CsrfToken", "GET", "/csrf-token-test", ""},
     endpoint_request_t {"BrowseDirectory", "GET", "/browse-test", ""},
     endpoint_request_t {"PairingList", "GET", "/pairing-test", ""},
+    endpoint_request_t {"CloseApp", "POST", "/close-app-test", ""},
     endpoint_request_t {"PortalTokenReset", "POST", "/portal-token-reset-test", ""},
     endpoint_request_t {"Plugins", "GET", "/plugins-test", ""},
     endpoint_request_t {"PluginLog", "GET", "/plugins-log-test?id=p", ""},
@@ -545,11 +548,23 @@ INSTANTIATE_TEST_SUITE_P(
   CsrfProtectedConfigHttpEndpointTest,
   testing::Values(
     endpoint_request_t {"CsrfValidation", "POST", "/csrf-validate-test", ""},
+    endpoint_request_t {"CloseApp", "POST", "/close-app-test", ""},
     endpoint_request_t {"PortalTokenReset", "POST", "/portal-token-reset-test", ""},
     endpoint_request_t {"PluginRescan", "POST", "/plugins-rescan-test", ""}
   ),
   endpoint_request_name
 );
+
+TEST_F(ConfigHttpTest, CloseAppReportsWhenThereIsNoSessionToEnd) {
+  SimpleWeb::CaseInsensitiveMultimap headers;
+  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+
+  const auto response = client->request("POST", "/close-app-test", "", headers);
+  ASSERT_EQ(response->status_code, "200 OK");
+  const auto body = nlohmann::json::parse(response->content.string());
+  EXPECT_TRUE(body["status"].get<bool>());
+  EXPECT_FALSE(body["ending"].get<bool>());
+}
 
 TEST_F(ConfigHttpTest, PairingMutationsRejectUnauthenticatedRestRequests) {
   SimpleWeb::CaseInsensitiveMultimap headers;

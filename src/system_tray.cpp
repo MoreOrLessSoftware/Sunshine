@@ -138,15 +138,11 @@ namespace system_tray {
   }
 
   void tray_end_session_cb([[maybe_unused]] struct tray_menu *item) {
-    if (proc::proc.running() <= 0 && rtsp_stream::session_count() == 0) {
+    if (nvhttp::end_session()) {
+      BOOST_LOG(info) << "Ending the current session from system tray"sv;
+    } else {
       BOOST_LOG(info) << "No session to end from system tray"sv;
-      return;
     }
-
-    BOOST_LOG(info) << "Ending the current session from system tray"sv;
-
-    // Ending the session runs the app's Undo commands, which shouldn't block the tray
-    task_pool.push(nvhttp::quit_session);
   }
 
   /**

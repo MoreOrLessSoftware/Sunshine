@@ -393,6 +393,17 @@ namespace nvhttp {
   void quit_session();
 
   /**
+   * @brief End the current streaming session in the background, if there is one.
+   *
+   * The app's Undo commands can take a while, so this doesn't wait for them. See quit_session().
+   * @return `true` if a session is being ended, or `false` if no app is running and no client is streaming.
+   * @examples
+   * const bool ending = nvhttp::end_session();
+   * @examples_end
+   */
+  bool end_session();
+
+  /**
    * @brief Check whether the client asked for its session to be traced.
    *
    * @param args Arguments of the launch or resume request.

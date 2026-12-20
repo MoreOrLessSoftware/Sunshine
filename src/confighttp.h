@@ -480,6 +480,8 @@ namespace confighttp {
    */
   void add_virtual_input_info(nlohmann::json &output_tree, bool virtualhid_driver_installed, bool vigembus_installed);
 
+  void closeApp(const resp_https_t &response, const req_https_t &request);
+
   void resetPortalToken(const resp_https_t &response, const req_https_t &request);
 
 #ifdef SUNSHINE_TESTS

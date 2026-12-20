@@ -2073,6 +2073,15 @@ namespace nvhttp {
     display_device::revert_configuration();
   }
 
+  bool end_session() {
+    if (proc::proc.running() <= 0 && rtsp_stream::session_count() == 0) {
+      return false;
+    }
+
+    task_pool.push(quit_session);
+    return true;
+  }
+
   void erase_all_clients() {
     std::lock_guard lock {client_auth_mutex()};
     client_root = {};
