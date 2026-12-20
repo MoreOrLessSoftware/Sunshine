@@ -259,7 +259,9 @@ A plugin that changes the displays, such as one that is `manages_display`, can h
 runs when the user selects *Restore Displays* on the Troubleshooting page, which is for displays left in the wrong
 state, such as by a stream that didn't end cleanly. The script should put back whatever the plugin did to the
 displays and remove anything it created, such as a virtual display. It is often the undo script itself, which must
-already be safe to run when there's nothing to undo.
+already be safe to run when there's nothing to undo. It doesn't run for a stream, so it gets the plugin's options but
+none of the variables that describe the application and the client, such as `SUNSHINE_CLIENT_FPS`: an undo script
+that reads them needs to cope with them being unset.
 
 Sunshine first ends any session, which runs the undo scripts. Then it runs the `restore_displays` script of every
 installed plugin that has one, active or not, in plugin order, the way the undo script runs: as the signed-in user unless
@@ -424,7 +426,8 @@ The output of install, uninstall, action, apply, client command, do, undo, conne
 of a do, undo, connect or disconnect script starts with a line naming it, the application and the time, and the log
 starts over once it grows past 1 MB. Installing, uninstalling, applying options or running an action also starts it
 over. The output of a choices script goes to `.choices.log` and that of a status script to `.status.log`, both in
-the plugin's data folder.
+the plugin's data folder. A restore displays script adds to `<id>.log`, after a line saying it is restoring the
+displays.
 
 ## Notes for coding agents
 If you are an AI coding agent writing a plugin, follow these as well as the reference above.
@@ -443,6 +446,8 @@ If you are an AI coding agent writing a plugin, follow these as well as the refe
   optional and carry on with a warning.
 * Do scripts and undo scripts come in pairs. Undo must put back what do changed, and must be safe to run when do
   didn't finish or when there's nothing to undo.
+* A plugin that changes the displays should have a `restore_displays` script, usually its undo script, so *Restore
+  Displays* can put things back after a stream that didn't end cleanly.
 * Do, undo, connect and disconnect scripts have 30 seconds to finish. One still running then is ended, and the stream
   carries on as if it had finished, so its undo script still runs later. Keep any wait an option sets well under
   that limit.
