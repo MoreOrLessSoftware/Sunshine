@@ -1780,7 +1780,7 @@ namespace config {
       }
     }
     if (csrf_invalid_config) {
-      BOOST_LOG(warning) << "Please refer to: https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2configuration.html#csrf_allowed_origins"sv;
+      BOOST_LOG(warning) << "Please refer to: "sv << SUNSHINE_CONFIGURATION_DOCS_URL << "#csrf_allowed_origins"sv;
     }
 
     int to = -1;

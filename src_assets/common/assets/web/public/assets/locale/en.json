@@ -618,6 +618,7 @@
     "stop_waiting": "Stop Waiting"
   },
   "index": {
+    "latest_release": "Latest release: {version}",
     "description": "Sunshine is a self-hosted game stream host for Moonlight.",
     "fix_now": "Fix Now",
     "rec_video_send_rate_desc": "If both the host and the client are connected at 2.5 Gbps or faster, raise the Video Send Rate so each frame reaches the client sooner at high bitrates. Leave it at 800 Mbps on a gigabit network: a rate faster than the slowest link may lose packets.",
@@ -905,14 +906,16 @@
     "override": "Override"
   },
   "resource_card": {
+    "based_on": "Based on",
     "documentation": "Documentation",
     "github_discussions": "GitHub Discussions",
+    "github_project": "GitHub Project",
     "legal": "Legal",
     "legal_desc": "By continuing to use this software you agree to the terms and conditions in the following documents.",
     "license": "License",
-    "lizardbyte_website": "LizardByte Website",
     "resources": "Resources",
-    "third_party_notice": "Third Party Notice"
+    "third_party_notice": "Third Party Notice",
+    "website": "{name} Website"
   },
   "troubleshooting": {
     "cert_android": "Android: in Settings, search for \"CA certificate\", choose to install one anyway, and pick the downloaded file.",

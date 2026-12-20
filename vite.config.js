@@ -40,6 +40,15 @@ else {
     }
 }
 
+// Publisher, links and release source of this build, written by cmake/prep/branding.cmake
+let branding = {};
+if (process.env.SUNSHINE_BRANDING_JSON) {
+    branding = JSON.parse(fs.readFileSync(process.env.SUNSHINE_BRANDING_JSON, 'utf8'));
+}
+else {
+    console.warn("SUNSHINE_BRANDING_JSON is not set, so the web UI is built without project links or an update check");
+}
+
 let header = fs.readFileSync(resolve(assetsSrcPath, "template_header.html"))
 
 // https://vitejs.dev/config/
@@ -50,6 +59,9 @@ export default defineConfig({
         }
     },
     base: './',
+    define: {
+        __SUNSHINE_BRANDING__: JSON.stringify(branding),
+    },
     plugins: [
         vue(),
         ViteEjsPlugin({ header }),

@@ -1,11 +1,5 @@
-# Publisher Metadata
-set(SUNSHINE_PUBLISHER_NAME "Third Party Publisher"
-        CACHE STRING "The name of the publisher (not developer) of the application.")
-set(SUNSHINE_PUBLISHER_WEBSITE ""
-        CACHE STRING "The URL of the publisher's website.")
-set(SUNSHINE_PUBLISHER_ISSUE_URL "https://app.lizardbyte.dev/support"
-        CACHE STRING "The URL of the publisher's support site or issue tracker.
-        If you provide a modified version of Sunshine, we kindly request that you use your own url.")
+# Publisher metadata and links
+include(${CMAKE_MODULE_PATH}/prep/branding.cmake)
 
 option(BUILD_DOCS "Build documentation" ON)
 option(BUILD_TESTS "Build tests" ON)
@@ -18,7 +12,7 @@ option(SUNSHINE_CONFIGURE_ONLY "Configure special files only, then exit." OFF)
 
 option(SUNSHINE_ENABLE_TRAY "Enable system tray icon." ON)
 
-# Skip the web UI's check for a newer upstream release, such as in a custom fork. The
+# Skip the web UI's check for a newer release of SUNSHINE_GITHUB_REPO. The
 # SUNSHINE_DISABLE_UPDATE_CHECK environment variable sets it when configuring: 0 leaves the
 # check on, anything else turns it off.
 option(SUNSHINE_DISABLE_UPDATE_CHECK "Don't check for newer Sunshine releases in the web UI." OFF)

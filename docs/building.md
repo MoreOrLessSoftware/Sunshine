@@ -231,7 +231,7 @@ ninja -C build
 
 > [!TIP]
 > Available build options can be found in
-> [options.cmake](https://github.com/LizardByte/Sunshine/blob/master/cmake/prep/options.cmake).
+> [options.cmake](../cmake/prep/options.cmake).
 
 #### Version and update check
 
@@ -239,9 +239,15 @@ The version shown in the log and the web UI is worked out on every build: the gi
 the branch and the time of the build as `<branch>-YYYY.MM.DD.hhmm`. Installers and file versions keep the
 numeric project version.
 
-A custom fork can leave out the web UI's check for newer upstream releases. Set the
+The web UI looks for newer releases in the GitHub repository set by the [branding](#branding). A release build
+offers a newer version; any other build just links the latest release. To leave the check out, set the
 `SUNSHINE_DISABLE_UPDATE_CHECK` environment variable when configuring (`0` leaves the check on), or pass
 `-DSUNSHINE_DISABLE_UPDATE_CHECK=ON` to cmake.
+
+#### Branding
+
+The publisher, the links in the web UI and installer, and the repository the update check reads come from a file in the
+`branding` folder. Pass `-DSUNSHINE_BRANDING=<name>` to choose one. To make your own, see `branding/README.md`.
 
 ### Package
 

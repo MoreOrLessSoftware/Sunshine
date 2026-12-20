@@ -40,10 +40,12 @@ target_link_options(sunshine PRIVATE ${SUNSHINE_LINK_OPTIONS})
 if(${SUNSHINE_BUILD_HOMEBREW})
     set(NPM_SOURCE_ASSETS_DIR "")
     set(NPM_ASSETS_DIR "")
+    set(WEB_UI_OUTPUT_DIR "${CMAKE_SOURCE_DIR}/build/assets/web")  # vite.config.js's default
     set(NPM_BUILD_HOMEBREW "true")
 else()
     set(NPM_SOURCE_ASSETS_DIR ${SUNSHINE_SOURCE_ASSETS_DIR})
     set(NPM_ASSETS_DIR ${CMAKE_BINARY_DIR})
+    set(WEB_UI_OUTPUT_DIR "${CMAKE_BINARY_DIR}/assets/web")
     set(NPM_BUILD_HOMEBREW "")
 endif()
 
@@ -87,11 +89,14 @@ if (NPM_OFFLINE)
     set(NPM_INSTALL_FLAGS "${NPM_INSTALL_FLAGS} --offline")
 endif()
 
+# Vite names its output by content and doesn't delete earlier builds', so clear them to not package or check them
 add_custom_target(web-ui ALL
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         COMMENT "Installing NPM Dependencies and Building the Web UI"
         COMMAND "${CMAKE_COMMAND}" -E env "${NPM_PATH}" ${NPM_COMMAND} "${NPM}" ci ${NPM_INSTALL_FLAGS}
-        COMMAND "${CMAKE_COMMAND}" -E env "${NPM_PATH}" "SUNSHINE_BUILD_HOMEBREW=${NPM_BUILD_HOMEBREW}" "SUNSHINE_SOURCE_ASSETS_DIR=${NPM_SOURCE_ASSETS_DIR}" "SUNSHINE_ASSETS_DIR=${NPM_ASSETS_DIR}" ${NPM_COMMAND} "${NPM}" run build  # cmake-lint: disable=C0301
+        COMMAND "${CMAKE_COMMAND}" -E rm -rf "${WEB_UI_OUTPUT_DIR}/assets"
+        COMMAND "${CMAKE_COMMAND}" -E env "${NPM_PATH}" "SUNSHINE_BUILD_HOMEBREW=${NPM_BUILD_HOMEBREW}" "SUNSHINE_SOURCE_ASSETS_DIR=${NPM_SOURCE_ASSETS_DIR}" "SUNSHINE_ASSETS_DIR=${NPM_ASSETS_DIR}" "SUNSHINE_BRANDING_JSON=${SUNSHINE_BRANDING_JSON}" ${NPM_COMMAND} "${NPM}" run build  # cmake-lint: disable=C0301
+        COMMAND "${CMAKE_COMMAND}" "-DWEB_DIR=${WEB_UI_OUTPUT_DIR}" "-DGITHUB_REPO=${SUNSHINE_GITHUB_REPO}" "-DUPSTREAM_URL=${SUNSHINE_UPSTREAM_URL}" -P "${CMAKE_SOURCE_DIR}/cmake/scripts/check_branding.cmake"  # cmake-lint: disable=C0301
         VERBATIM)
 
 # docs

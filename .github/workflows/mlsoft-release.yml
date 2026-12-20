@@ -99,7 +99,6 @@ jobs:
           BRANCH: ${{ github.ref_name }}
           BUILD_VERSION: ${{ github.ref_name }}
           COMMIT: ${{ github.sha }}
-          SUNSHINE_DISABLE_UPDATE_CHECK: '1'
         run: |
           set -e
           export PATH="$PATH:$(cygpath "$NODEJS_PATH")"
@@ -107,6 +106,7 @@ jobs:
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_DOCS=OFF \
+            -DSUNSHINE_BRANDING=mlsoft \
             -DSUNSHINE_PYROWAVE_DLL="$PYROWAVE_DLL" \
             -DSUNSHINE_BUILD_XGPAD_DRIVER=ON
           cmake --build build
@@ -126,7 +126,9 @@ jobs:
       - name: Verify and Name Packages
         run: |
           set -euo pipefail
-          grep -q '^SUNSHINE_DISABLE_UPDATE_CHECK:BOOL=ON' build/CMakeCache.txt
+          # The web UI offers newer releases of this repository
+          grep -q '^SUNSHINE_DISABLE_UPDATE_CHECK:BOOL=OFF' build/CMakeCache.txt
+          grep -qF "\"githubRepo\": \"$GITHUB_REPOSITORY\"" build/branding.json
           for generator in WIX ZIP; do
             staged="build/cpack_artifacts/_CPack_Packages/win64/$generator"
             for file in libpyrowave-shared-1.dll xgpad.inf xgpad.dll xgpad.cat xgpad.cer; do

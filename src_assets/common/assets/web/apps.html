@@ -481,7 +481,7 @@
                 <pre>sh -c "displayplacer "id:&lt;screenId&gt; res:${SUNSHINE_CLIENT_WIDTH}x${SUNSHINE_CLIENT_HEIGHT} hz:${SUNSHINE_CLIENT_FPS} scaling:on origin:(0,0) degree:0""</pre>
               </div>
               <div class="form-text"><a
-                  :href="`${documentationBaseUrl}/md_docs_2app__examples.html`"
+                  :href="appExamplesUrl"
                   target="_blank">{{ $t('_common.see_more') }}</a></div>
             </div>
           </div>
@@ -667,7 +667,7 @@
   import Checkbox from './Checkbox.vue'
   import PluginOptionOverrides from './PluginOptionOverrides.vue'
   import { apiFetch } from './fetch_utils'
-  import SunshineVersion from './sunshine_version'
+  import { docsPageUrl } from './branding'
   import { Modal } from 'bootstrap/dist/js/bootstrap'
   import { notify } from './Notification.vue'
   import {
@@ -757,21 +757,10 @@
         // "cards" or "list", remembered in this browser
         view: "cards",
         deleteTarget: null,
-        version: null,
-        githubVersion: null,
+        appExamplesUrl: docsPageUrl('app_examples'),
       };
     },
     computed: {
-      installedVersionNotStable() {
-        if (!this.githubVersion || !this.version) {
-          return false;
-        }
-        return this.version.isGreater(this.githubVersion);
-      },
-      documentationBaseUrl() {
-        const docsVersion = this.installedVersionNotStable ? 'master' : 'latest'
-        return `https://docs.lizardbyte.dev/projects/sunshine/${docsVersion}`
-      },
       displayedApps() {
         let list = this.apps.map((app, index) => ({ app, index }));
 
@@ -847,15 +836,6 @@
         .then(r => r.json())
         .then(r => {
           this.platform = r.platform;
-          this.version = new SunshineVersion(null, r.version);
-
-          // Only used to pick which docs to link, and builds can leave out the check for newer releases
-          if (r.update_check !== false) {
-            fetch("https://api.github.com/repos/LizardByte/Sunshine/releases/latest")
-              .then((r) => r.json())
-              .then((r) => this.githubVersion = new SunshineVersion(r, null))
-              .catch((e) => console.error(e));
-          }
         });
     },
     methods: {
