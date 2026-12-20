@@ -300,6 +300,7 @@
     import { apiFetch } from './fetch_utils'
     import { notify } from './Notification.vue'
     import { restartSunshine } from './server_status'
+    import { confirmDialog } from './ConfirmDialog.vue'
     import {
       AlertCircle,
       Check,
@@ -680,7 +681,24 @@
               this.logs = r;
             });
         },
+        /**
+         * Ask before one of the Restore or Restart actions, which all interrupt a stream.
+         *
+         * @param {string} action The action's name in the troubleshooting strings, such as `end_session`.
+         * @returns {Promise<boolean>} Whether to go ahead.
+         */
+        confirmAction(action) {
+          return confirmDialog({
+            title: this.$t(`troubleshooting.${action}`) + '?',
+            message: this.$t(`troubleshooting.${action}_confirm`),
+            confirmLabel: this.$t(`troubleshooting.${action}`),
+            variant: 'warning',
+          });
+        },
         async endSession() {
+          if (!await this.confirmAction('end_session')) {
+            return;
+          }
           this.endSessionPressed = true;
           try {
             const r = await apiFetch("./api/apps/close", {
@@ -724,6 +742,9 @@
          * Restore the displays, then show what each step did once it has finished.
          */
         async restoreDisplays() {
+          if (!await this.confirmAction('restore_displays')) {
+            return;
+          }
           this.restore = {running: true, shown: true, error: false, steps: []};
           try {
             const started = await apiFetch("./api/restore-displays", {
@@ -748,6 +769,9 @@
           }
         },
         async restart() {
+          if (!await this.confirmAction('restart_sunshine')) {
+            return;
+          }
           this.restartPressed = true;
           try {
             // Shows the restart until Sunshine is back
