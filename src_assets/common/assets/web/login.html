@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en" data-bs-theme="auto">
+
+<head>
+  <%- header %>
+</head>
+
+<body id="app" v-cloak>
+  <Navbar-Simple></Navbar-Simple>
+  <main id="content" class="container py-5" role="main">
+    <div class="row justify-content-center">
+      <div class="col-md-8 col-lg-5">
+        <div class="card">
+          <div class="card-body">
+            <h1 class="h3 mb-3">{{ $t('login.title') }}</h1>
+            <form @submit.prevent="login">
+              <div class="mb-3">
+                <label for="usernameInput" class="form-label">{{ $t('_common.username') }}</label>
+                <input type="text" class="form-control" id="usernameInput" autocomplete="username"
+                  autocapitalize="none" spellcheck="false" v-model="username" required autofocus />
+              </div>
+              <div class="mb-3">
+                <label for="passwordInput" class="form-label">{{ $t('_common.password') }}</label>
+                <input type="password" class="form-control" id="passwordInput" autocomplete="current-password"
+                  v-model="password" required />
+              </div>
+              <div class="form-check mb-3">
+                <input type="checkbox" class="form-check-input" id="rememberInput" v-model="remember" />
+                <label for="rememberInput" class="form-check-label">{{ $t('login.remember') }}</label>
+              </div>
+              <button type="submit" class="btn btn-primary" :disabled="loading">
+                <log-in :size="18" class="icon"></log-in>
+                {{ $t('login.submit') }}
+              </button>
+              <div class="alert alert-danger mt-3 mb-0" role="alert" v-if="error">{{ error }}</div>
+            </form>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+</body>
+
+<script type="module">
+  import { createApp } from 'vue'
+  import { initApp } from './init'
+  import { loadAutoTheme } from './theme'
+  import { LogIn } from '@lucide/vue'
+  import { safeNextUrl } from './fetch_utils'
+  import NavbarSimple from './NavbarSimple.vue'
+
+  loadAutoTheme();
+
+  const app = createApp({
+    components: {
+      LogIn,
+      NavbarSimple,
+    },
+    data() {
+      return {
+        username: '',
+        password: '',
+        remember: false,
+        loading: false,
+        error: null,
+      };
+    },
+    methods: {
+      async login() {
+        this.error = null;
+        this.loading = true;
+        try {
+          const response = await fetch('./api/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              username: this.username,
+              password: this.password,
+              remember: this.remember,
+            }),
+          });
+          if (response.ok) {
+            const next = new URLSearchParams(globalThis.location.search).get('next');
+            globalThis.location.replace(safeNextUrl(next, globalThis.location.origin));
+            return;
+          }
+          if (response.status === 401) {
+            this.error = this.$t('login.invalid');
+            this.password = '';
+          } else if (response.status === 429) {
+            this.error = this.$t('login.throttled', { seconds: response.headers.get('Retry-After') });
+          } else {
+            this.error = this.$t('login.failed');
+          }
+        } catch (e) {
+          console.error('Login request failed', e);
+          this.error = this.$t('login.failed');
+        }
+        this.loading = false;
+      },
+    },
+  });
+
+  initApp(app);
+</script>
+
+</html>

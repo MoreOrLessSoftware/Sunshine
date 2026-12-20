@@ -345,7 +345,7 @@ export default {
      */
     async loadPlugins() {
       try {
-        const body = await readJson(await fetch('./api/plugins'));
+        const body = await readJson(await apiFetch('./api/plugins'));
         this.plugins = body.plugins || [];
       } catch (e) {
         console.error('Failed to load plugins:', e);
@@ -477,7 +477,7 @@ export default {
       this.busy = item.id;
       try {
         // The config file is written as a whole, so start from what's in it now
-        const current = await readJson(await fetch('./api/config'));
+        const current = await readJson(await apiFetch('./api/config'));
         const settings = {...current};
         RESPONSE_ONLY_KEYS.forEach((key) => delete settings[key]);
         item.changes.forEach((change) => {
@@ -614,7 +614,7 @@ export default {
           }
         }
 
-        const apps = (await readJson(await fetch('./api/apps'))).apps || [];
+        const apps = (await readJson(await apiFetch('./api/apps'))).apps || [];
         if (!apps.some((app) => app.name === VIRTUAL_DISPLAY_APP)) {
           await readJson(await apiFetch('./api/apps', {
             method: 'POST',
@@ -631,7 +631,7 @@ export default {
         const otherDisplays = this.plugins.filter((p) => p.manages_display && p.active && p.id !== 'virtual-display').map((p) => p.id);
 
         // The apps are re-read since adding one changes their order
-        const sorted = (await readJson(await fetch('./api/apps'))).apps || [];
+        const sorted = (await readJson(await apiFetch('./api/apps'))).apps || [];
         const entries = [];
         sorted.forEach((app, index) => {
           const saved = app['exclude-plugins'] || [];

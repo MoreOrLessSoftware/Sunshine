@@ -41,6 +41,7 @@
 #include "utility.h"
 #include "uuid.h"
 #include "video.h"
+#include "webui_cert.h"
 
 using namespace std::literals;
 
@@ -2011,6 +2012,17 @@ namespace nvhttp {
 
     http_server.default_resource["GET"] = not_found<SimpleWeb::HTTP>;
     http_server.resource["^/serverinfo$"]["GET"] = serverinfo<SimpleWeb::HTTP>;
+
+    // Devices need the Web UI's certificate authority before they can open the Web UI without a warning
+    http_server.resource["^/ca\\.crt$"]["GET"] = [](auto resp, auto req) {
+      const auto address = net::addr_to_normalized_string(req->remote_endpoint().address());
+      const auto pem = webui_cert::status().ca_pem;
+      if (pem.empty() || net::from_address(address) > http::origin_web_ui_allowed) {
+        resp->write(SimpleWeb::StatusCode::client_error_not_found);
+        return;
+      }
+      resp->write(pem, {{"Content-Type", "application/x-x509-ca-cert"}});
+    };
     http_server.resource["^/pair$"]["GET"] = [](auto resp, auto req) {
       pair<SimpleWeb::HTTP>(resp, req);
     };

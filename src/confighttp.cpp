@@ -27,6 +27,7 @@
 // lib includes
 #include <boost/algorithm/string.hpp>
 #include <boost/asio/ssl/context.hpp>
+#include <boost/asio/steady_timer.hpp>
 #include <boost/filesystem.hpp>
 #include <lizardbyte/common/env.h>
 #include <nlohmann/json.hpp>
@@ -64,6 +65,8 @@
 #include "utility.h"
 #include "uuid.h"
 #include "video.h"
+#include "webui_auth.h"
+#include "webui_cert.h"
 
 using namespace std::literals;
 
@@ -207,7 +210,8 @@ namespace confighttp {
     BOOST_LOG(debug) << "DESTINATION :: "sv << request->path;
 
     for (auto &[name, val] : request->header) {
-      BOOST_LOG(debug) << name << " -- " << (name == "Authorization" ? "CREDENTIALS REDACTED" : val);
+      const bool secret = boost::iequals(name, "Authorization") || boost::iequals(name, "Cookie");
+      BOOST_LOG(debug) << name << " -- " << (secret ? "CREDENTIALS REDACTED" : val);
     }
 
     BOOST_LOG(debug) << " [--] "sv;
@@ -225,7 +229,17 @@ namespace confighttp {
    * @param output_tree The JSON tree to send.
    */
   void send_response(const resp_https_t &response, const nlohmann::json &output_tree) {
-    SimpleWeb::CaseInsensitiveMultimap headers;
+    send_response(response, output_tree, {});
+  }
+
+  /**
+   * @brief Send a JSON response with extra headers.
+   * @param response The HTTP response object.
+   * @param output_tree The JSON tree to send.
+   * @param extra_headers Headers to add, such as `Set-Cookie`.
+   */
+  void send_response(const resp_https_t &response, const nlohmann::json &output_tree, const SimpleWeb::CaseInsensitiveMultimap &extra_headers) {
+    SimpleWeb::CaseInsensitiveMultimap headers = extra_headers;
     headers.emplace("Content-Type", "application/json");
     headers.emplace("X-Frame-Options", "DENY");
     headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
@@ -248,9 +262,9 @@ namespace confighttp {
     tree["status"] = false;
     tree["error"] = "Unauthorized";
 
+    // No WWW-Authenticate challenge: it would make browsers show their own login prompt
     const SimpleWeb::CaseInsensitiveMultimap headers {
       {"Content-Type", "application/json"},
-      {"WWW-Authenticate", R"(Basic realm="Sunshine Gamestream Host", charset="UTF-8")"},
       {"X-Frame-Options", "DENY"},
       {"Content-Security-Policy", "frame-ancestors 'none';"}
     };
@@ -275,8 +289,84 @@ namespace confighttp {
     response->write(SimpleWeb::StatusCode::redirection_temporary_redirect, headers);
   }
 
+  std::string session_cookie_name() {
+    return std::format("sunshine_session_{}", net::map_port(PORT_HTTPS));
+  }
+
+  std::optional<std::string> request_session_token(const req_https_t &request) {
+    const auto cookie = request->header.find("Cookie");
+    if (cookie == request->header.end()) {
+      return std::nullopt;
+    }
+    return webui_auth::find_cookie(cookie->second, session_cookie_name());
+  }
+
+  std::optional<std::string> request_session_id(const req_https_t &request) {
+    if (config::sunshine.username.empty()) {
+      return std::nullopt;
+    }
+    const auto token = request_session_token(request);
+    return token ? webui_auth::sessions().validate(*token) : std::nullopt;
+  }
+
+  bool is_navigation(const req_https_t &request) {
+    if (const auto mode = request->header.find("Sec-Fetch-Mode"); mode != request->header.end()) {
+      return boost::iequals(mode->second, "navigate");
+    }
+    const auto accept = request->header.find("Accept");
+    return accept != request->header.end() && accept->second.find("text/html") != std::string::npos;
+  }
+
+  std::optional<std::pair<std::string, std::string>> parse_basic_auth(std::string_view header) {
+    constexpr auto scheme = "Basic "sv;
+    if (header.size() <= scheme.size() || !boost::iequals(header.substr(0, scheme.size()), scheme)) {
+      return std::nullopt;
+    }
+
+    const auto decoded = SimpleWeb::Crypto::Base64::decode(std::string {header.substr(scheme.size())});
+    const auto colon = decoded.find(':');
+    if (colon == std::string::npos || colon + 1 >= decoded.size()) {
+      return std::nullopt;
+    }
+    return std::make_pair(decoded.substr(0, colon), decoded.substr(colon + 1));
+  }
+
+  void send_login_redirect(const resp_https_t &response, const req_https_t &request) {
+    std::string target = request->path;
+    if (!request->query_string.empty()) {
+      target += '?' + request->query_string;
+    }
+    const auto location = "/login?next=" + http::url_escape(target);
+    send_redirect(response, request, location.c_str());
+  }
+
+  void send_too_many_requests(const resp_https_t &response, const req_https_t &request, std::chrono::seconds retry_after) {
+    auto address = net::addr_to_normalized_string(request->remote_endpoint().address());
+    BOOST_LOG(warning) << "Web UI: ["sv << address << "] -- too many failed logins, must wait "sv << retry_after.count() << 's';
+
+    constexpr auto code = SimpleWeb::StatusCode::client_error_too_many_requests;
+    nlohmann::json tree;
+    tree["status_code"] = code;
+    tree["status"] = false;
+    tree["error"] = "Too many failed logins";
+    tree["retry_after"] = retry_after.count();
+
+    const SimpleWeb::CaseInsensitiveMultimap headers {
+      {"Content-Type", "application/json"},
+      {"Retry-After", std::to_string(retry_after.count())},
+      {"X-Frame-Options", "DENY"},
+      {"Content-Security-Policy", "frame-ancestors 'none';"}
+    };
+    response->write(code, tree.dump(), headers);
+  }
+
   /**
    * @brief Authenticate the user.
+   *
+   * A valid session cookie is accepted on every route. HTTP Basic credentials are accepted on requests that are not
+   * page loads, when `webui_basic_auth` is on, for scripts. A page load without a session is sent to the login page;
+   * anything else gets 401 Unauthorized.
+   *
    * @param response The HTTP response object.
    * @param request The HTTP request object.
    * @return True if the user is authenticated, false otherwise.
@@ -296,32 +386,33 @@ namespace confighttp {
       return false;
     }
 
-    auto fg = util::fail_guard([&]() {
-      send_unauthorized(response, request);
-    });
+    if (request_session_id(request)) {
+      return true;
+    }
 
-    const auto auth = request->header.find("authorization");
-    if (auth == request->header.end()) {
+    const bool navigation = is_navigation(request);
+    if (const auto auth = request->header.find("authorization"); auth != request->header.end() && !navigation && config::sunshine.webui_basic_auth) {
+      if (const auto wait = webui_auth::login_limiter().retry_after(address); wait > std::chrono::seconds::zero()) {
+        send_too_many_requests(response, request, wait);
+        return false;
+      }
+
+      if (const auto credentials = parse_basic_auth(auth->second); credentials && webui_auth::check_credentials(credentials->first, credentials->second)) {
+        webui_auth::login_limiter().success(address);
+        return true;
+      }
+
+      webui_auth::login_limiter().failure(address);
+      BOOST_LOG(warning) << "Web UI: ["sv << address << "] -- Basic authentication failed"sv;
+    }
+
+    if (navigation && request->method == "GET") {
+      send_login_redirect(response, request);
       return false;
     }
 
-    const auto &rawAuth = auth->second;
-    auto authData = SimpleWeb::Crypto::Base64::decode(rawAuth.substr("Basic "sv.length()));
-
-    const auto index = static_cast<int>(authData.find(':'));
-    if (index >= authData.size() - 1) {
-      return false;
-    }
-
-    const auto username = authData.substr(0, index);
-    const auto password = authData.substr(index + 1);
-
-    if (const auto hash = util::hex(crypto::hash(password + config::sunshine.salt)).to_string(); !boost::iequals(username, config::sunshine.username) || hash != config::sunshine.password) {
-      return false;
-    }
-
-    fg.disable();
-    return true;
+    send_unauthorized(response, request);
+    return false;
   }
 
   /**
@@ -399,16 +490,18 @@ namespace confighttp {
   /**
    * @brief Get a unique client identifier for CSRF token management.
    * @param request The HTTP request object.
-   * @return A unique identifier based on username or IP address.
+   * @return A unique identifier based on the login session, username or IP address.
    */
   std::string get_client_id(const req_https_t &request) {
+    // A logged-in browser is identified by its session
+    if (const auto session_id = request_session_id(request)) {
+      return "session:" + *session_id;
+    }
+
     // Try to use the authenticated username as client ID
     if (const auto auth = request->header.find("authorization"); !config::sunshine.username.empty() && auth != request->header.end()) {
-      if (const auto &rawAuth = auth->second; rawAuth.rfind("Basic "sv, 0) == 0) {
-        auto authData = SimpleWeb::Crypto::Base64::decode(rawAuth.substr("Basic "sv.length()));
-        if (const auto index = static_cast<int>(authData.find(':')); index < authData.size() - 1) {
-          return authData.substr(0, index);  // Return username
-        }
+      if (const auto credentials = parse_basic_auth(auth->second)) {
+        return credentials->first;  // Return username
       }
     }
 
@@ -496,8 +589,19 @@ namespace confighttp {
       });
     };
 
-    // Check if the request is from the same origin (Origin or Referer header matches configured allowed origins)
+    // The web UI itself: the page's origin is the address the request was sent to. Another site cannot fake this,
+    // since browsers set both headers.
+    const auto host_it = request->header.find("Host");
+    const auto own_origin = host_it == request->header.end() ? ""s : "https://" + host_it->second;
+    const auto is_own_origin = [&own_origin](const std::string_view url) {
+      return own_origin.size() > "https://"sv.size() && boost::istarts_with(url, own_origin) && (url.size() == own_origin.size() || url[own_origin.size()] == '/');
+    };
+
+    // Otherwise, check the Origin or Referer header against the configured allowed origins
     const auto origin_it = request->header.find("Origin");
+    if (origin_it != request->header.end() ? is_own_origin(origin_it->second) : request->header.contains("Referer") && is_own_origin(request->header.find("Referer")->second)) {
+      return true;
+    }
     if (origin_it != request->header.end() && is_allowed_origin(origin_it->second)) {
       // Same origin request - allow without CSRF token
       return true;
@@ -1980,16 +2084,28 @@ namespace confighttp {
       if (newUsername.empty()) {
         newUsername = username;
       }
+      SimpleWeb::CaseInsensitiveMultimap extra_headers;
       if (newUsername.empty()) {
         errors.emplace_back("Invalid Username");
       } else {
-        auto hash = util::hex(crypto::hash(password + config::sunshine.salt)).to_string();
-        if (config::sunshine.username.empty() || (boost::iequals(username, config::sunshine.username) && hash == config::sunshine.password)) {
+        const bool first_setup = config::sunshine.username.empty();
+        if (first_setup || webui_auth::check_credentials(username, password)) {
           if (newPassword.empty() || newPassword != confirmPassword) {
             errors.emplace_back("Password Mismatch");
           } else {
+            const auto current_session = request_session_id(request);
             http::save_user_creds(config::sunshine.credentials_file, newUsername, newPassword);
             http::reload_user_creds(config::sunshine.credentials_file);
+            webui_auth::clear_credential_cache();
+
+            // Other browsers must log in with the new password; this one stays logged in
+            webui_auth::sessions().revoke_all_except(current_session.value_or(""));
+            if (first_setup) {
+              const auto address = net::addr_to_normalized_string(request->remote_endpoint().address());
+              const auto user_agent = request->header.find("User-Agent");
+              const auto token = webui_auth::sessions().create(config::sunshine.username, false, address, user_agent == request->header.end() ? "" : user_agent->second);
+              extra_headers.emplace("Set-Cookie", webui_auth::session_cookie(session_cookie_name(), token, false));
+            }
             output_tree["status"] = true;
           }
         } else {
@@ -2006,11 +2122,120 @@ namespace confighttp {
         return;
       }
 
-      send_response(response, output_tree);
+      send_response(response, output_tree, extra_headers);
     } catch (std::exception &e) {
       BOOST_LOG(warning) << "SavePassword: "sv << e.what();
       bad_request(response, request, e.what());
     }
+  }
+
+  void getLoginPage(const resp_https_t &response, const req_https_t &request) {
+    if (config::sunshine.username.empty()) {
+      send_redirect(response, request, "/welcome");
+      return;
+    }
+    if (request_session_id(request)) {
+      send_redirect(response, request, "/");
+      return;
+    }
+    getPage(response, request, "login.html", false, false);
+  }
+
+  /**
+   * @brief Log in with a username and password, starting a session.
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   *
+   * @api_examples{/api/login| POST| {"username":"admin","password":"admin","remember":false}}
+   */
+  void login(const resp_https_t &response, const req_https_t &request) {
+    const auto address = net::addr_to_normalized_string(request->remote_endpoint().address());
+    if (net::from_address(address) > http::origin_web_ui_allowed) {
+      BOOST_LOG(info) << "Web UI: ["sv << address << "] -- denied"sv;
+      response->write(SimpleWeb::StatusCode::client_error_forbidden);
+      return;
+    }
+
+    // Requiring JSON makes a cross-site login need a CORS preflight, which Sunshine never allows
+    if (!check_content_type(response, request, "application/json")) {
+      return;
+    }
+    if (config::sunshine.username.empty()) {
+      bad_request(response, request, "No credentials have been set up");
+      return;
+    }
+    if (const auto wait = webui_auth::login_limiter().retry_after(address); wait > std::chrono::seconds::zero()) {
+      send_too_many_requests(response, request, wait);
+      return;
+    }
+
+    std::string username;
+    std::string password;
+    bool remember = false;
+    try {
+      std::stringstream ss;
+      ss << request->content.rdbuf();
+      const auto input = nlohmann::json::parse(ss);
+      username = input.value("username", "");
+      password = input.value("password", "");
+      remember = input.value("remember", false);
+    } catch (const std::exception &e) {
+      bad_request(response, request, e.what());
+      return;
+    }
+
+    if (!webui_auth::check_credentials(username, password)) {
+      webui_auth::login_limiter().failure(address);
+      BOOST_LOG(warning) << "Web UI: ["sv << address << "] -- login failed"sv;
+
+      constexpr auto code = SimpleWeb::StatusCode::client_error_unauthorized;
+      nlohmann::json tree;
+      tree["status_code"] = code;
+      tree["status"] = false;
+      tree["error"] = "Invalid username or password";
+      const SimpleWeb::CaseInsensitiveMultimap headers {
+        {"Content-Type", "application/json"},
+        {"X-Frame-Options", "DENY"},
+        {"Content-Security-Policy", "frame-ancestors 'none';"}
+      };
+      response->write(code, tree.dump(), headers);
+      return;
+    }
+    webui_auth::login_limiter().success(address);
+
+    // Replace a password hash in an older, weaker format now that the password is at hand
+    if (webui_auth::needs_rehash(config::sunshine.password) && http::save_user_creds(config::sunshine.credentials_file, config::sunshine.username, password) == 0) {
+      http::reload_user_creds(config::sunshine.credentials_file);
+      BOOST_LOG(info) << "Web UI: upgraded the stored password hash"sv;
+    }
+
+    const auto user_agent = request->header.find("User-Agent");
+    const auto token = webui_auth::sessions().create(config::sunshine.username, remember, address, user_agent == request->header.end() ? "" : user_agent->second);
+    BOOST_LOG(info) << "Web UI: ["sv << address << "] -- logged in"sv;
+
+    nlohmann::json output_tree;
+    output_tree["status"] = true;
+    send_response(response, output_tree, {{"Set-Cookie", webui_auth::session_cookie(session_cookie_name(), token, remember)}});
+  }
+
+  /**
+   * @brief End the browser's session.
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   *
+   * @api_examples{/api/logout| POST| {}}
+   */
+  void logout(const resp_https_t &response, const req_https_t &request) {
+    if (!check_content_type(response, request, "application/json")) {
+      return;
+    }
+    if (const auto token = request_session_token(request)) {
+      webui_auth::sessions().revoke(*token);
+    }
+
+    nlohmann::json output_tree;
+    output_tree["status"] = true;
+    send_response(response, output_tree, {{"Set-Cookie", webui_auth::clear_session_cookie(session_cookie_name())}});
   }
 
   /**
@@ -3389,6 +3614,94 @@ namespace confighttp {
     send_response(response, output_tree);
   }
 
+  void getCaCertificate(const resp_https_t &response, const req_https_t &request) {
+    const auto address = net::addr_to_normalized_string(request->remote_endpoint().address());
+    if (net::from_address(address) > http::origin_web_ui_allowed) {
+      response->write(SimpleWeb::StatusCode::client_error_forbidden);
+      return;
+    }
+    const auto pem = webui_cert::status().ca_pem;
+    if (pem.empty()) {
+      not_found(response, request);
+      return;
+    }
+    response->write(pem, {{"Content-Type", "application/x-x509-ca-cert"}});
+  }
+
+  /**
+   * @brief Describe the Web UI's certificate and how devices can come to trust it.
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   *
+   * @api_examples{/api/certificate| GET| null}
+   */
+  void getCertificate(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+    print_req(request);
+
+    const auto status = webui_cert::status();
+    nlohmann::json output_tree;
+    output_tree["status"] = true;
+    output_tree["generated"] = !status.ca_pem.empty();
+    if (!status.ca_pem.empty()) {
+      // Show addresses other devices can use
+      auto identity = status.identity;
+      std::erase(identity.dns, "localhost");
+      std::erase(identity.addresses, "127.0.0.1");
+      std::erase(identity.addresses, "::1");
+      output_tree["ca_fingerprint"] = webui_cert::fingerprint(status.ca_pem);
+      output_tree["urls"] = webui_cert::origins(identity, net::map_port(PORT_HTTPS));
+      const auto host = identity.dns.empty() ? "localhost"s : identity.dns.back();
+      output_tree["download_url"] = std::format("http://{}:{}/ca.crt", host, net::map_port(nvhttp::PORT_HTTP));
+    }
+    send_response(response, output_tree);
+  }
+
+  namespace {
+    /**
+     * @brief Web UI server that can switch to a renewed certificate while running.
+     */
+    class webui_server_t: public https_server_t {
+    public:
+      using https_server_t::https_server_t;
+
+      /**
+       * @brief Use new certificate files for connections from now on. Call on the server's thread once it runs.
+       *
+       * @param cert Certificate file.
+       * @param pkey Private key file.
+       */
+      void reload(const std::string &cert, const std::string &pkey) {
+        context.use_certificate_chain_file(cert);
+        context.use_private_key_file(pkey, boost::asio::ssl::context::pem);
+      }
+    };
+
+    /**
+     * @brief Bring the generated certificate up to date with this host's names and addresses.
+     *
+     * @param files The certificate files.
+     * @return What was done.
+     */
+    webui_cert::result_e refresh_certificate(const webui_cert::files_t &files) {
+      const auto identity = webui_cert::host_identity();
+      const auto result = webui_cert::ensure(files, identity);
+      if (result == webui_cert::result_e::failed) {
+        return result;
+      }
+
+      webui_cert::set_status({file_handler::read_file(files.ca_cert.string().c_str()), identity});
+      if (result == webui_cert::result_e::new_authority) {
+        BOOST_LOG(info) << "Web UI: made a certificate authority. Install it on your devices from the Troubleshooting page to avoid browser warnings"sv;
+      } else if (result == webui_cert::result_e::issued) {
+        BOOST_LOG(info) << "Web UI: issued a new certificate"sv;
+      }
+      return result;
+    }
+  }  // namespace
+
   /**
    * @brief Start the HTTPS configuration server.
    */
@@ -3399,7 +3712,42 @@ namespace confighttp {
     const auto port_https = net::map_port(PORT_HTTPS);
     const auto address_family = net::af_from_enum_string(config::sunshine.address_family);
 
-    https_server_t server {config::nvhttp.cert, config::nvhttp.pkey};
+    // The Web UI has its own certificate, because Moonlight clients pin the pairing one and could not follow a renewal
+    std::string cert = config::sunshine.webui_cert;
+    std::string pkey = config::sunshine.webui_pkey;
+    const auto generated = webui_cert::files_in(fs::path {config::nvhttp.pkey}.parent_path());
+    bool managed = false;
+    if ((!cert.empty() || !pkey.empty()) && !webui_cert::usable(cert, pkey)) {
+      BOOST_LOG(error) << "Web UI: webui_cert and webui_pkey aren't a readable certificate and its private key, so a generated certificate is used"sv;
+      cert.clear();
+    }
+    if (cert.empty()) {
+      managed = refresh_certificate(generated) != webui_cert::result_e::failed;
+      cert = managed ? generated.cert.string() : config::nvhttp.cert;
+      pkey = managed ? generated.pkey.string() : config::nvhttp.pkey;
+    }
+
+    webui_server_t server {cert, pkey};
+
+    // The host's addresses can change while Sunshine runs, and the certificate can come up for renewal
+    std::unique_ptr<boost::asio::steady_timer> refresh_timer;
+    std::function<void()> schedule_refresh = [&]() {
+      refresh_timer->expires_after(5min);
+      refresh_timer->async_wait([&](const boost::system::error_code &ec) {
+        if (ec) {
+          return;
+        }
+        try {
+          const auto result = refresh_certificate(generated);
+          if (result == webui_cert::result_e::issued || result == webui_cert::result_e::new_authority) {
+            server.reload(cert, pkey);
+          }
+        } catch (const std::exception &e) {
+          BOOST_LOG(warning) << "Web UI: couldn't refresh the certificate: "sv << e.what();
+        }
+        schedule_refresh();
+      });
+    };
 
     // Helper to create page handler lambdas without repeating the signature
     auto page_handler = [](const char *file, bool require_auth = true, bool redirect_if_username = false) {
@@ -3430,6 +3778,7 @@ namespace confighttp {
     server.resource["^/clients/?$"]["GET"] = page_handler("clients.html");
     server.resource["^/config/?$"]["GET"] = page_handler("config.html");
     server.resource["^/featured/?$"]["GET"] = page_handler("featured.html");
+    server.resource["^/login/?$"]["GET"] = getLoginPage;
     server.resource["^/logout/?$"]["GET"] = page_handler("logout.html", false);
     server.resource["^/password/?$"]["GET"] = page_handler("password.html");
     server.resource["^/pin/?$"]["GET"] = page_handler("pin.html");
@@ -3456,6 +3805,10 @@ namespace confighttp {
     server.resource["^/api/config$"]["POST"] = saveConfig;
     server.resource["^/api/configLocale$"]["GET"] = getLocale;
     server.resource["^/api/health$"]["GET"] = getHealth;
+    server.resource["^/ca\\.crt$"]["GET"] = getCaCertificate;
+    server.resource["^/api/certificate$"]["GET"] = getCertificate;
+    server.resource["^/api/login$"]["POST"] = login;
+    server.resource["^/api/logout$"]["POST"] = logout;
     server.resource["^/api/covers/([0-9]+)$"]["GET"] = getCover;
     server.resource["^/api/covers/upload$"]["POST"] = uploadCover;
     server.resource["^/api/csrf-token$"]["GET"] = getCSRFToken;
@@ -3503,8 +3856,12 @@ namespace confighttp {
     auto accept_and_run = [&](auto *server) {
       try {
         platf::set_thread_name("confighttp::tcp");
-        server->start([&display_addr](const unsigned short port) {
+        server->start([&](const unsigned short port) {
           BOOST_LOG(info) << "Configuration UI available at [https://"sv << display_addr << ":" << port << "]";
+          if (managed) {
+            refresh_timer = std::make_unique<boost::asio::steady_timer>(*server->io_service);
+            schedule_refresh();
+          }
         });
       } catch (boost::system::system_error &err) {
         // It's possible the exception gets thrown after calling server->stop() from a different thread

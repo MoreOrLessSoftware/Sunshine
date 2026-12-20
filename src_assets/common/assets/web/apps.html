@@ -837,13 +837,13 @@
       }
       this.loadApps();
 
-      fetch("./api/plugins")
+      apiFetch("./api/plugins")
         .then(r => r.json())
         .then(r => this.activePlugins = (r.plugins || []).filter(plugin => plugin.active && plugin.per_stream))
         .catch((e) => console.error(e));
       this.loadClientOverrides();
 
-      fetch("./api/config")
+      apiFetch("./api/config")
         .then(r => r.json())
         .then(r => {
           this.platform = r.platform;
@@ -865,8 +865,8 @@
       async loadClientOverrides() {
         try {
           const [overrides, list] = await Promise.all([
-            fetch('./api/clients/plugin-options').then((r) => r.json()),
-            fetch('./api/clients/list').then((r) => r.json()),
+            apiFetch('./api/clients/plugin-options').then((r) => r.json()),
+            apiFetch('./api/clients/list').then((r) => r.json()),
           ]);
           this.clientOverrides = overrides.clients || {};
           this.clientNames = Object.fromEntries((list.named_certs || []).map((client) => [client.uuid, client.name]));
@@ -982,7 +982,7 @@
         if (modal) modal.hide();
       },
       loadApps() {
-        return fetch("./api/apps")
+        return apiFetch("./api/apps")
           .then((r) => r.json())
           .then((r) => {
             this.apps = r.apps;
@@ -1142,7 +1142,7 @@
         this.fileBrowserError = '';
         const params = new URLSearchParams({ type: this.fileBrowserType });
         if (path) params.set('path', path);
-        fetch(`./api/browse?${params.toString()}`)
+        apiFetch(`./api/browse?${params.toString()}`)
           .then(r => r.ok ? r.json() : r.json().then(e => { throw new Error(e.error || 'Browse failed'); }))
           .then(data => {
             this.fileBrowserCurrentPath = data.path ?? '';

@@ -3,14 +3,18 @@
 Sunshine has a RESTful API which can be used to interact with the service.
 
 Unless otherwise specified, authentication is required for all API calls. You can authenticate using
-basic authentication with the admin username and password.
+basic authentication with the admin username and password, unless
+[webui_basic_auth](configuration.md#webui_basic_auth) is disabled.
+
+Browsers log in through `POST /api/login` instead, which sets a session cookie. A request without a valid login gets
+`401 Unauthorized`, and an address with repeated failed logins gets `429 Too Many Requests` with a `Retry-After` header.
 
 ## CSRF Protection
 
 State-changing API endpoints (POST, DELETE) are protected against Cross-Site Request Forgery (CSRF) attacks.
 
 **For Web Browsers:**
-- Requests from same-origin (configured via `csrf_allowed_origins`) are automatically allowed
+- Requests from the web UI itself, and from origins in `csrf_allowed_origins`, are automatically allowed
 - Cross-origin requests require a CSRF token
 
 **For Non-Browser Applications:**
@@ -36,6 +40,15 @@ curl -u user:pass -H "X-CSRF-Token: your_token_here" \
 
 ## GET /api/csrf-token
 @copydoc confighttp::getCSRFToken()
+
+## GET /api/certificate
+@copydoc confighttp::getCertificate()
+
+## POST /api/login
+@copydoc confighttp::login()
+
+## POST /api/logout
+@copydoc confighttp::logout()
 
 ## GET /api/apps
 @copydoc confighttp::getApps()

@@ -902,6 +902,9 @@ namespace config {
     true,  // system_tray
     {},  // prep commands
     {},  // csrf_allowed_origins
+    {},  // webui_cert
+    {},  // webui_pkey
+    true,  // webui_basic_auth
   };
 
   /**
@@ -1744,6 +1747,16 @@ namespace config {
     bool_f(vars, "install_steam_audio_drivers", audio.install_steam_drivers);
 
     string_restricted_f(vars, "origin_web_ui_allowed", nvhttp.origin_web_ui_allowed, {"pc"sv, "lan"sv, "wan"sv});
+    bool_f(vars, "webui_basic_auth", sunshine.webui_basic_auth);
+
+    // Left empty unless set, so that Sunshine generates a certificate
+    string_f(vars, "webui_cert", sunshine.webui_cert);
+    string_f(vars, "webui_pkey", sunshine.webui_pkey);
+    for (auto *file : {&sunshine.webui_cert, &sunshine.webui_pkey}) {
+      if (!file->empty() && fs::path {*file}.is_relative()) {
+        *file = (platf::appdata() / *file).string();
+      }
+    }
 
     // Parse CSRF allowed origins - always include defaults, then append user-configured origins
     std::vector<std::string> user_csrf_origins;

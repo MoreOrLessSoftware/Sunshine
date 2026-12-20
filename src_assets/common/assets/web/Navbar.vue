@@ -92,6 +92,7 @@
 
 <script>
 import { markRaw } from 'vue'
+import { apiFetch } from './fetch_utils'
 import { CircleUserRound, Home, Info, Layers, Lock, LogOut, Menu, Puzzle, Settings, Shield, SquareMenu, Star } from '@lucide/vue'
 import ThemeToggle from './ThemeToggle.vue'
 import Notification from './Notification.vue'
@@ -220,23 +221,17 @@ export default {
       this.visibleCount = count
     },
     /**
-     * Log out by replacing the browser's cached credentials, then go to the logout page.
+     * End this browser's session, then go to the logout page.
      */
-    logout() {
-      const cacheBuster = Date.now().toString()
-      const logoutPageUrl = new URL('/logout', globalThis.location.href)
-      const request = new XMLHttpRequest()
-      const finish = () => {
-        globalThis.location.replace(logoutPageUrl.toString())
+    async logout() {
+      const response = await apiFetch('./api/logout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      })
+      if (response.ok) {
+        globalThis.location.replace('/logout')
       }
-
-      request.open('GET', '/', true, 'sunshine-logout', cacheBuster)
-      request.setRequestHeader('Cache-Control', 'no-store')
-      request.onload = finish
-      request.onerror = finish
-      request.ontimeout = finish
-      request.timeout = 5000
-      request.send()
     }
   }
 }

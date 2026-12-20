@@ -388,6 +388,7 @@
               "port": 47989,
               "origin_web_ui_allowed": "lan",
               "csrf_allowed_origins": "",
+              "webui_basic_auth": "enabled",
               "external_ip": "",
               "lan_encryption_mode": 0,
               "wan_encryption_mode": 1,
@@ -404,6 +405,8 @@
               "log_path": "",
               "pkey": "",
               "cert": "",
+              "webui_pkey": "",
+              "webui_cert": "",
               "file_state": "",
             },
           },
@@ -598,7 +601,7 @@
     created() {
       this.loadPlugins();
       this.loadPluginOverrides();
-      fetch("./api/config")
+      apiFetch("./api/config")
         .then((r) => r.json())
         .then((r) => {
           this.config = r;

@@ -15,6 +15,7 @@
 
 <script>
 import { Download } from '@lucide/vue'
+import { apiFetch } from './fetch_utils'
 import SunshineVersion from './sunshine_version'
 
 /**
@@ -64,7 +65,7 @@ export default {
   async created() {
     let config;
     try {
-      config = await fetch('./api/config').then((r) => r.json());
+      config = await apiFetch('./api/config').then((r) => r.json());
       this.version = new SunshineVersion(null, config.version);
       this.displayVersion = config.display_version || config.version;
       this.notifyPreReleases = config.notify_pre_releases;

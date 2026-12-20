@@ -99,8 +99,8 @@
               this.success = rj.status;
               if (this.success === true) {
                 setTimeout(() => {
-                  document.location.reload();
-                }, 5000);
+                  document.location.replace("/");
+                }, 2000);
               } else {
                 this.error = rj.error;
               }

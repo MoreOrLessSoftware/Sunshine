@@ -43,6 +43,8 @@
 #include <src/plugins.h>
 #include <src/utility.h>
 #include <src/video.h>
+#include <src/webui_auth.h>
+#include <src/webui_cert.h>
 
 using namespace std::literals;
 
@@ -112,6 +114,8 @@ protected:
   std::string saved_username;
   std::string saved_password;
   std::string saved_salt;
+  std::string saved_credentials_file;
+  bool saved_webui_basic_auth = true;
   std::string saved_locale;
   std::vector<std::string> saved_csrf_allowed_origins;
   std::filesystem::path test_web_dir;
@@ -135,6 +139,14 @@ protected:
     config::sunshine.salt = "testsalt";
     config::sunshine.password = util::hex(crypto::hash("testpass" + config::sunshine.salt)).to_string();
 
+    // Logins must not touch the real state file
+    saved_credentials_file = config::sunshine.credentials_file;
+    saved_webui_basic_auth = config::sunshine.webui_basic_auth;
+    config::sunshine.webui_basic_auth = true;
+    webui_auth::sessions().open({});
+    webui_auth::login_limiter().clear();
+    webui_auth::clear_credential_cache();
+
     // Set test locale
     config::sunshine.locale = "en";
 
@@ -149,6 +161,7 @@ protected:
     // Create test web directory in temp
     test_web_dir = std::filesystem::temp_directory_path() / "sunshine_test_confighttp";  // NOSONAR(cpp:S5443): safe for tests
     std::filesystem::create_directories(test_web_dir / "web");
+    config::sunshine.credentials_file = (test_web_dir / "credentials.json").string();
     confighttp::set_portal_token_path_provider_for_testing([this]() {
       return test_web_dir / "portal_token";
     });
@@ -319,6 +332,12 @@ protected:
       confighttp::getLocale(response, request);
     };
 
+    server->resource["^/ca-test$"]["GET"] = confighttp::getCaCertificate;
+    server->resource["^/certificate-test$"]["GET"] = confighttp::getCertificate;
+    server->resource["^/login-page-test$"]["GET"] = confighttp::getLoginPage;
+    server->resource["^/login-test$"]["POST"] = confighttp::login;
+    server->resource["^/logout-test$"]["POST"] = confighttp::logout;
+    server->resource["^/password-test$"]["POST"] = confighttp::savePassword;
     server->resource["^/health-test$"]["GET"] = confighttp::getHealth;
     server->resource["^/restart-test$"]["POST"] = confighttp::restart;
 
@@ -388,6 +407,11 @@ protected:
     config::sunshine.username = saved_username;
     config::sunshine.password = saved_password;
     config::sunshine.salt = saved_salt;
+    config::sunshine.credentials_file = saved_credentials_file;
+    config::sunshine.webui_basic_auth = saved_webui_basic_auth;
+    webui_auth::sessions().open({});
+    webui_auth::login_limiter().clear();
+    webui_auth::clear_credential_cache();
     config::sunshine.locale = saved_locale;
     config::sunshine.csrf_allowed_origins = saved_csrf_allowed_origins;
     nvhttp::expire_pair_sessions(std::chrono::steady_clock::time_point::max());
@@ -483,7 +507,7 @@ TEST_P(AuthenticatedConfigHttpEndpointTest, RejectsUnauthenticatedRequest) {
   const auto &request = GetParam();
   const auto response = client->request(request.method, request.path, request.body);
   ASSERT_EQ(response->status_code, "401 Unauthorized");
-  EXPECT_NE(response->header.find("WWW-Authenticate"), response->header.end());
+  EXPECT_EQ(response->header.find("WWW-Authenticate"), response->header.end());
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -711,9 +735,8 @@ TEST_F(ConfigHttpTest, AuthenticateRejectsNoAuth) {
   const auto response = client->request("GET", "/auth-test");
   ASSERT_EQ(response->status_code, "401 Unauthorized");
 
-  // Check for WWW-Authenticate header
-  const auto www_auth = response->header.find("WWW-Authenticate");
-  ASSERT_NE(www_auth, response->header.end());
+  // A challenge would make browsers show their own login prompt
+  EXPECT_EQ(response->header.find("WWW-Authenticate"), response->header.end());
 }
 
 // Test: confighttp::authenticate() accepts valid credentials
@@ -746,15 +769,204 @@ TEST_F(ConfigHttpTest, AuthenticateCaseInsensitiveUsername) {
   ASSERT_EQ(response->status_code, "200 OK");
 }
 
+/**
+ * @brief Login page, session cookie and Basic authentication tests.
+ */
+class LoginConfigHttpTest: public ConfigHttpTest {
+protected:
+  /**
+   * @brief Send a JSON request.
+   */
+  auto post(const std::string &path, const nlohmann::json &body, SimpleWeb::CaseInsensitiveMultimap headers = {}) {
+    headers.emplace("Content-Type", "application/json");
+    return client->request("POST", path, body.dump(), headers);
+  }
+
+  /**
+   * @brief Get the `name=value` part of a response's Set-Cookie header.
+   */
+  template<class Response>
+  static std::string cookie_from(const Response &response) {
+    const auto it = response->header.find("Set-Cookie");
+    return it == response->header.end() ? "" : it->second.substr(0, it->second.find(';'));
+  }
+
+  /**
+   * @brief Log in with the fixture's credentials and return the session cookie.
+   */
+  std::string log_in(const std::string &password = "testpass") {
+    const auto response = post("/login-test", {{"username", "testuser"}, {"password", password}});
+    EXPECT_EQ(response->status_code, "200 OK");
+    return cookie_from(response);
+  }
+
+  /**
+   * @brief Request the authentication test route with a cookie and return the status.
+   */
+  std::string status_with(const std::string &cookie) {
+    return client->request("GET", "/auth-test", "", {{"Cookie", cookie}})->status_code;
+  }
+};
+
+TEST_F(LoginConfigHttpTest, LoginSetsWorkingCookieAndLogoutEndsIt) {
+  const auto response = post("/login-test", {{"username", "TestUser"}, {"password", "testpass"}});
+  ASSERT_EQ(response->status_code, "200 OK");
+  const auto set_cookie = response->header.find("Set-Cookie")->second;
+  EXPECT_NE(set_cookie.find("HttpOnly"), std::string::npos);
+  EXPECT_NE(set_cookie.find("Secure"), std::string::npos);
+  EXPECT_EQ(set_cookie.find("Max-Age"), std::string::npos);
+
+  const auto cookie = cookie_from(response);
+  EXPECT_EQ(status_with(cookie), "200 OK");
+  EXPECT_EQ(status_with(cookie + "0"), "401 Unauthorized");
+
+  const auto logged_out = post("/logout-test", nlohmann::json::object(), {{"Cookie", cookie}});
+  ASSERT_EQ(logged_out->status_code, "200 OK");
+  EXPECT_NE(logged_out->header.find("Set-Cookie")->second.find("Max-Age=0"), std::string::npos);
+  EXPECT_EQ(status_with(cookie), "401 Unauthorized");
+}
+
+TEST_F(LoginConfigHttpTest, RememberedLoginKeepsCookie) {
+  const auto response = post("/login-test", {{"username", "testuser"}, {"password", "testpass"}, {"remember", true}});
+  ASSERT_EQ(response->status_code, "200 OK");
+  EXPECT_NE(response->header.find("Set-Cookie")->second.find("Max-Age=2592000"), std::string::npos);
+}
+
+TEST_F(LoginConfigHttpTest, LoginUpgradesOldPasswordHash) {
+  ASSERT_TRUE(webui_auth::needs_rehash(config::sunshine.password));
+  log_in();
+  EXPECT_FALSE(webui_auth::needs_rehash(config::sunshine.password));
+  EXPECT_EQ(config::sunshine.username, "testuser");
+  webui_auth::clear_credential_cache();
+  log_in();
+}
+
+TEST_F(LoginConfigHttpTest, LoginRejectsBadRequests) {
+  EXPECT_EQ(client->request("POST", "/login-test", "{}", {{"Content-Type", "text/plain"}})->status_code, "400 Bad Request");
+  EXPECT_EQ(client->request("POST", "/login-test", "{", {{"Content-Type", "application/json"}})->status_code, "400 Bad Request");
+  EXPECT_EQ(client->request("POST", "/logout-test", "", {{"Content-Type", "text/plain"}})->status_code, "400 Bad Request");
+  config::sunshine.username.clear();
+  EXPECT_EQ(post("/login-test", {{"username", ""}, {"password", ""}})->status_code, "400 Bad Request");
+}
+
+TEST_F(LoginConfigHttpTest, RepeatedFailuresAreThrottled) {
+  for (int i = 0; i < webui_auth::FREE_LOGIN_ATTEMPTS; ++i) {
+    const auto response = post("/login-test", {{"username", "testuser"}, {"password", "wrong"}});
+    EXPECT_EQ(response->status_code, "401 Unauthorized");
+    EXPECT_EQ(response->header.find("Set-Cookie"), response->header.end());
+  }
+  // Make the wait long enough that a slow test run cannot outlast it
+  for (int i = 0; i < 10; ++i) {
+    for (const auto *address : {"127.0.0.1", "::1"}) {
+      webui_auth::login_limiter().failure(address);
+    }
+  }
+  const auto response = post("/login-test", {{"username", "testuser"}, {"password", "testpass"}});
+  EXPECT_EQ(response->status_code, "429 Too Many Requests");
+  EXPECT_NE(response->header.find("Retry-After"), response->header.end());
+
+  const auto basic = client->request("GET", "/auth-test", "", {{"Authorization", create_auth_header("testuser", "testpass")}});
+  EXPECT_EQ(basic->status_code, "429 Too Many Requests");
+}
+
+TEST_F(LoginConfigHttpTest, PageLoadsGoToLoginPage) {
+  const auto by_accept = client->request("GET", "/auth-test?a=b", "", {{"Accept", "text/html,*/*"}});
+  EXPECT_EQ(by_accept->status_code, "307 Temporary Redirect");
+  EXPECT_EQ(by_accept->header.find("Location")->second, "/login?next=%2Fauth-test%3Fa%3Db");
+
+  // Credentials a browser cached for the old login prompt do not skip the login page
+  const auto cached = client->request("GET", "/auth-test", "", {{"Sec-Fetch-Mode", "navigate"}, {"Authorization", create_auth_header("testuser", "testpass")}});
+  EXPECT_EQ(cached->status_code, "307 Temporary Redirect");
+
+  const auto fetched = client->request("GET", "/auth-test", "", {{"Sec-Fetch-Mode", "cors"}, {"Accept", "text/html"}});
+  EXPECT_EQ(fetched->status_code, "401 Unauthorized");
+}
+
+TEST_F(LoginConfigHttpTest, BasicAuthenticationCanBeTurnedOff) {
+  config::sunshine.webui_basic_auth = false;
+  const auto response = client->request("GET", "/auth-test", "", {{"Authorization", create_auth_header("testuser", "testpass")}});
+  EXPECT_EQ(response->status_code, "401 Unauthorized");
+}
+
+TEST_F(LoginConfigHttpTest, MalformedBasicAuthenticationIsRejected) {
+  for (const auto *header : {"Basic", "Basic ", "Bearer abc", "Basic bm9jb2xvbg==", "Basic dXNlcjo="}) {
+    webui_auth::login_limiter().clear();
+    const auto response = client->request("GET", "/auth-test", "", {{"Authorization", header}});
+    EXPECT_EQ(response->status_code, "401 Unauthorized") << header;
+  }
+}
+
+TEST_F(LoginConfigHttpTest, LoginPageSendsBrowserOnWhenNotNeeded) {
+  EXPECT_NE(client->request("GET", "/login-page-test")->status_code, "307 Temporary Redirect");
+
+  const auto logged_in = client->request("GET", "/login-page-test", "", {{"Cookie", log_in()}});
+  EXPECT_EQ(logged_in->header.find("Location")->second, "/");
+
+  config::sunshine.username.clear();
+  EXPECT_EQ(client->request("GET", "/login-page-test")->header.find("Location")->second, "/welcome");
+}
+
+TEST_F(LoginConfigHttpTest, PasswordChangeEndsOtherLogins) {
+  const auto mine = log_in();
+  const auto other = log_in();
+  const nlohmann::json body {{"currentUsername", "testuser"}, {"currentPassword", "testpass"}, {"newPassword", "newpass"}, {"confirmNewPassword", "newpass"}};
+  ASSERT_EQ(post("/password-test", body, {{"Cookie", mine}})->status_code, "200 OK");
+  EXPECT_EQ(status_with(mine), "200 OK");
+  EXPECT_EQ(status_with(other), "401 Unauthorized");
+  EXPECT_EQ(post("/login-test", {{"username", "testuser"}, {"password", "testpass"}})->status_code, "401 Unauthorized");
+  log_in("newpass");
+}
+
+TEST_F(LoginConfigHttpTest, WebUiOriginNeedsNoConfiguration) {
+  config::sunshine.csrf_allowed_origins.clear();
+  const auto status = [this](const std::string &header, const std::string &value) {
+    return client->request("POST", "/csrf-validate-test", "", {{header, value}})->status_code;
+  };
+  const auto own = std::format("https://localhost:{}", port);
+  EXPECT_EQ(status("Origin", own), "200 OK");
+  EXPECT_EQ(status("Referer", own + "/config"), "200 OK");
+  EXPECT_EQ(status("Origin", own + "1"), "400 Bad Request");
+  EXPECT_EQ(status("Origin", "https://localhost"), "400 Bad Request");
+  EXPECT_EQ(status("Origin", std::format("http://localhost:{}", port)), "400 Bad Request");
+  EXPECT_EQ(status("Origin", "https://evil.example"), "400 Bad Request");
+  EXPECT_EQ(status("Origin", "null"), "400 Bad Request");
+  EXPECT_EQ(status("Referer", own + ".evil.example/"), "400 Bad Request");
+}
+
+TEST_F(LoginConfigHttpTest, ReportsGeneratedCertificate) {
+  const SimpleWeb::CaseInsensitiveMultimap headers {{"Authorization", create_auth_header("testuser", "testpass")}};
+  webui_cert::set_status({});
+  EXPECT_EQ(client->request("GET", "/ca-test")->status_code, "404 Not Found");
+  EXPECT_EQ(client->request("GET", "/certificate-test")->status_code, "401 Unauthorized");
+  auto body = nlohmann::json::parse(client->request("GET", "/certificate-test", "", headers)->content.string());
+  EXPECT_FALSE(body.at("generated").get<bool>());
+
+  webui_cert::set_status({TEST_PUBLIC_CERT, webui_cert::make_identity("pc", {"10.0.0.9"})});
+  const auto ca = client->request("GET", "/ca-test");
+  EXPECT_EQ(ca->header.find("Content-Type")->second, "application/x-x509-ca-cert");
+  EXPECT_EQ(ca->content.string(), TEST_PUBLIC_CERT);
+  body = nlohmann::json::parse(client->request("GET", "/certificate-test", "", headers)->content.string());
+  webui_cert::set_status({});
+  EXPECT_TRUE(body.at("generated").get<bool>());
+  EXPECT_EQ(body.at("ca_fingerprint"), webui_cert::fingerprint(TEST_PUBLIC_CERT));
+  EXPECT_TRUE(body.at("download_url").get<std::string>().starts_with("http://pc.local:"));
+  EXPECT_EQ(body.at("urls").size(), 3);
+}
+
+TEST_F(LoginConfigHttpTest, FirstSetupLogsIn) {
+  config::sunshine.username.clear();
+  const auto response = post("/password-test", {{"newUsername", "first"}, {"newPassword", "pass"}, {"confirmNewPassword", "pass"}});
+  ASSERT_EQ(response->status_code, "200 OK");
+  EXPECT_EQ(config::sunshine.username, "first");
+  EXPECT_EQ(status_with(cookie_from(response)), "200 OK");
+}
+
 // Test: confighttp::send_unauthorized() sends proper 401 response
 TEST_F(ConfigHttpTest, SendUnauthorizedResponse) {
   const auto response = client->request("GET", "/unauthorized-test");
   ASSERT_EQ(response->status_code, "401 Unauthorized");
 
-  // Check for WWW-Authenticate header
-  const auto www_auth = response->header.find("WWW-Authenticate");
-  ASSERT_NE(www_auth, response->header.end());
-  ASSERT_TRUE(www_auth->second.find("Basic realm") != std::string::npos);
+  EXPECT_EQ(response->header.find("WWW-Authenticate"), response->header.end());
 
   // Check security headers
   assert_security_headers(response);

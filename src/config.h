@@ -427,6 +427,10 @@ namespace config {
     // List of allowed origins for CSRF protection (e.g., "https://example.com,https://app.example.com")
     // Comma-separated list of additional origins. Default includes localhost variants and web UI port.
     std::vector<std::string> csrf_allowed_origins;  ///< Additional origins allowed by CSRF validation.
+
+    std::string webui_cert;  ///< Web UI certificate file; empty to generate one.
+    std::string webui_pkey;  ///< Web UI private key file; empty to generate one.
+    bool webui_basic_auth;  ///< Whether API requests may log in with HTTP Basic authentication.
   };
 
   extern video_t video;

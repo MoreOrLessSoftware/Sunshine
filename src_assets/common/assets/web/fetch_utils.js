@@ -7,9 +7,37 @@ import { reportNetworkError } from './server_status'
 const CSRF_ERRORS = new Set(['Missing CSRF token', 'Invalid CSRF token', 'CSRF token expired'])
 
 /**
+ * Pick where to go after logging in, refusing addresses outside this web UI.
+ *
+ * @param {string|null} next - The requested page, from the login page's address.
+ * @param {string} origin - This web UI's origin.
+ * @returns {string} A path on this origin.
+ */
+export function safeNextUrl(next, origin) {
+  if (!next?.startsWith('/')) {
+    return '/'
+  }
+  try {
+    const url = new URL(next, origin)
+    return url.origin === origin ? url.pathname + url.search + url.hash : '/'
+  } catch {
+    return '/'
+  }
+}
+
+/**
+ * Go to the login page, returning to the current page afterwards.
+ */
+export function goToLogin() {
+  const { pathname, search, hash } = globalThis.location
+  globalThis.location.assign('/login?next=' + encodeURIComponent(pathname + search + hash))
+}
+
+/**
  * Wrapper around the native fetch that automatically detects CSRF errors
  * (HTTP 400 with a known CSRF error message) and displays a notification,
- * and has the connection checked when a request gets no answer.
+ * has the connection checked when a request gets no answer, and goes to the
+ * login page when the session has ended.
  *
  * @param {string} url - The URL to fetch.
  * @param {RequestInit} [options] - Standard fetch options.
@@ -25,6 +53,10 @@ export async function apiFetch(url, options) {
       reportNetworkError()
     }
     throw error
+  }
+
+  if (response.status === 401) {
+    goToLogin()
   }
 
   if (response.status === 400) {

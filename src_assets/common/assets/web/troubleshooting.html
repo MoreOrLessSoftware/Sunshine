@@ -41,6 +41,29 @@
         </div>
       </div>
     </div>
+    <!-- Trust this host's certificate -->
+    <div class="card my-4" v-if="certificate">
+      <div class="card-body">
+        <h2 id="certificate">{{ $t('troubleshooting.cert_title') }}</h2>
+        <p v-if="!certificate.generated" class="mb-0">{{ $t('troubleshooting.cert_custom') }}</p>
+        <template v-else>
+          <p>{{ $t('troubleshooting.cert_desc') }}</p>
+          <a class="btn btn-primary" href="./ca.crt" download="sunshine-ca.crt">
+            <download :size="18" class="icon"></download>
+            {{ $t('troubleshooting.cert_download') }}
+          </a>
+          <p class="mt-3 mb-1">{{ $t('troubleshooting.cert_open') }}</p>
+          <code class="text-break">{{ certificate.download_url }}</code>
+          <ul class="mt-3">
+            <li v-for="os in ['windows', 'android', 'apple', 'linux']" :key="os">{{ $t('troubleshooting.cert_' + os) }}</li>
+          </ul>
+          <p class="mb-1">{{ $t('troubleshooting.cert_fingerprint') }}</p>
+          <code class="text-break">{{ certificate.ca_fingerprint }}</code>
+          <p class="mt-3 mb-1">{{ $t('troubleshooting.cert_urls') }}</p>
+          <div v-for="url in certificate.urls" :key="url"><a :href="url">{{ url }}</a></div>
+        </template>
+      </div>
+    </div>
     <!-- Restart Sunshine -->
     <div class="card my-4">
       <div class="card-body">
@@ -334,6 +357,7 @@
           portalResetPressed: false,
           portalResetStatus: null,
           restartPressed: false,
+          certificate: null,
           platform: "",
           currentLogIndex: -1,
           logLines: [],
@@ -459,10 +483,16 @@
       },
       created() {
         this._logsCopyTimeout = null;
-        fetch("/api/config")
+        apiFetch("/api/config")
           .then((r) => r.json())
           .then((r) => {
             this.platform = r.platform;
+          });
+
+        apiFetch("./api/certificate")
+          .then((r) => r.ok ? r.json() : null)
+          .then((r) => {
+            this.certificate = r;
           });
 
         this.logInterval = setInterval(() => {
@@ -476,7 +506,7 @@
       },
       methods: {
         refreshTraces() {
-          fetch("./api/traces")
+          apiFetch("./api/traces")
             .then((r) => r.json())
             .then((r) => {
               this.traces = r.traces || [];
@@ -627,7 +657,7 @@
           return `${Math.max(1, Math.round(bytes / 1024))} KB`;
         },
         refreshLogs() {
-          fetch("./api/logs",)
+          apiFetch("./api/logs",)
             .then((r) => r.text())
             .then((r) => {
               this.logs = r;

@@ -137,6 +137,14 @@ const effectivePort = computed(() => +config.value?.port ?? defaultMoonlightPort
       <div class="form-text">{{ $t('config.csrf_allowed_origins_desc') }}</div>
     </div>
 
+    <!-- Basic authentication for scripts -->
+    <Checkbox class="mb-3"
+              id="webui_basic_auth"
+              locale-prefix="config"
+              v-model="config.webui_basic_auth"
+              default="true"
+    ></Checkbox>
+
     <!-- External IP -->
     <div class="mb-3">
       <label for="external_ip" class="form-label">{{ $t('config.external_ip') }}</label>

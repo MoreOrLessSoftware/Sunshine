@@ -5,11 +5,14 @@
 #pragma once
 
 // standard includes
+#include <chrono>
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 // lib includes
 #include <nlohmann/json.hpp>
@@ -37,8 +40,67 @@ namespace confighttp {
 
   void print_req(const req_https_t &request);
   void send_response(const resp_https_t &response, const nlohmann::json &output_tree);
+  void send_response(const resp_https_t &response, const nlohmann::json &output_tree, const SimpleWeb::CaseInsensitiveMultimap &extra_headers);
   void send_unauthorized(const resp_https_t &response, const req_https_t &request);
   void send_redirect(const resp_https_t &response, const req_https_t &request, const char *path);
+
+  /**
+   * @brief Name of the cookie that holds the Web UI session token.
+   *
+   * The port is part of the name so that two Sunshine instances on one host keep separate logins.
+   *
+   * @return The cookie name.
+   */
+  std::string session_cookie_name();
+
+  /**
+   * @brief Get the session token the browser sent.
+   *
+   * @param request The HTTP request object.
+   * @return The token, when the session cookie is present.
+   */
+  std::optional<std::string> request_session_token(const req_https_t &request);
+
+  /**
+   * @brief Get the id of the valid session the browser sent, marking it used.
+   *
+   * @param request The HTTP request object.
+   * @return The session id, when the cookie names a session that has not ended.
+   */
+  std::optional<std::string> request_session_id(const req_https_t &request);
+
+  /**
+   * @brief Tell whether a request is the browser loading a page, as opposed to a script or `fetch` call.
+   *
+   * @param request The HTTP request object.
+   * @return True for `Sec-Fetch-Mode: navigate`, or without that header, an `Accept` that includes `text/html`.
+   */
+  bool is_navigation(const req_https_t &request);
+
+  /**
+   * @brief Split an HTTP Basic `Authorization` header into username and password.
+   *
+   * @param header The header value.
+   * @return Username and password, when the header is well formed and the password is not empty.
+   */
+  std::optional<std::pair<std::string, std::string>> parse_basic_auth(std::string_view header);
+
+  /**
+   * @brief Send the browser to the login page, which returns it to the requested page afterwards.
+   *
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   */
+  void send_login_redirect(const resp_https_t &response, const req_https_t &request);
+
+  /**
+   * @brief Send 429 Too Many Requests after repeated failed logins.
+   *
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   * @param retry_after How long the client must wait.
+   */
+  void send_too_many_requests(const resp_https_t &response, const req_https_t &request, std::chrono::seconds retry_after);
   bool authenticate(const resp_https_t &response, const req_https_t &request);
   void not_found(const resp_https_t &response, const req_https_t &request, const std::string &error_message = "Not Found");
   void bad_request(const resp_https_t &response, const req_https_t &request, const std::string &error_message = "Bad Request");
@@ -108,6 +170,56 @@ namespace confighttp {
    */
   void restart(const resp_https_t &response, const req_https_t &request);
   void getCSRFToken(const resp_https_t &response, const req_https_t &request);
+
+  /**
+   * @brief Set or change the Web UI username and password.
+   *
+   * Ends every other login. Setting the first credentials also logs the browser in.
+   *
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   */
+  void savePassword(const resp_https_t &response, const req_https_t &request);
+
+  /**
+   * @brief Serve the login page, or send the browser on when it has nothing to log in to.
+   *
+   * Without credentials set up it goes to the welcome page; with a valid session, to the home page.
+   *
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   */
+  void getLoginPage(const resp_https_t &response, const req_https_t &request);
+
+  /**
+   * @brief Serve the certificate authority for devices to install. This endpoint does not require a login.
+   *
+   * Answers 404 when the Web UI uses a certificate Sunshine did not generate.
+   *
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   */
+  void getCaCertificate(const resp_https_t &response, const req_https_t &request);
+  void getCertificate(const resp_https_t &response, const req_https_t &request);
+
+  /**
+   * @brief Log in with `{"username", "password", "remember"}` and set the session cookie.
+   *
+   * Requires a JSON body. Answers 401 for wrong credentials and 429 once an address has failed too often.
+   * A password hash in an older format is replaced on success.
+   *
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   */
+  void login(const resp_https_t &response, const req_https_t &request);
+
+  /**
+   * @brief End the browser's session and clear its cookie.
+   *
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   */
+  void logout(const resp_https_t &response, const req_https_t &request);
 
   /**
    * @brief List authenticated pairing requests awaiting operator approval.

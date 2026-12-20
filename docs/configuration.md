@@ -1862,9 +1862,11 @@ supported on the current platform.
     <tr>
         <td>Description</td>
         <td colspan="2">
-            Comma-separated list of additional allowed origins for CSRF protection. These origins will be
-            appended to the default allowed origins (localhost variants and the configured web UI port).
+            Comma-separated list of additional allowed origins for CSRF protection.
             Requests from allowed origins can access state-changing API endpoints without CSRF tokens.
+            <br><br>
+            The web UI always works from the address it was opened at, so this is only needed for pages served from
+            somewhere else, or behind a reverse proxy that changes the `Host` header.
             <br><br>
             @attention{Only add origins you trust. Each origin must be a complete URL prefix
             including protocol and host (e.g., https://example.com). Port numbers are optional.}
@@ -1881,6 +1883,30 @@ supported on the current platform.
         <td>Example</td>
         <td colspan="2">@code{}
             csrf_allowed_origins = https://myapp.local,https://custom.domain.com
+            @endcode</td>
+    </tr>
+</table>
+
+### webui_basic_auth
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Allow API requests to log in with HTTP Basic authentication, for scripts and other tools. Browsers always
+            use the login page.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            enabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            webui_basic_auth = disabled
             @endcode</td>
     </tr>
 </table>
@@ -2143,7 +2169,7 @@ supported on the current platform.
     <tr>
         <td>Description</td>
         <td colspan="2">
-            The private key used for the web UI and Moonlight client pairing. For best compatibility,
+            The private key used for Moonlight client pairing. For best compatibility,
             this should be an RSA-2048 private key.
             @warning{Not all Moonlight clients support ECDSA keys or RSA key lengths other than 2048 bits.}
         </td>
@@ -2168,7 +2194,7 @@ supported on the current platform.
     <tr>
         <td>Description</td>
         <td colspan="2">
-            The certificate used for the web UI and Moonlight client pairing. For best compatibility,
+            The certificate used for Moonlight client pairing. For best compatibility,
             this should have an RSA-2048 public key.
             @warning{Not all Moonlight clients support ECDSA keys or RSA key lengths other than 2048 bits.}
         </td>
@@ -2183,6 +2209,53 @@ supported on the current platform.
         <td>Example</td>
         <td colspan="2">@code{}
             cert = /dir/cert.pem
+            @endcode</td>
+    </tr>
+</table>
+
+### webui_pkey
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            The private key of your own web UI certificate. Set it together with [webui_cert](#webui_cert).
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">Empty, Sunshine generates one.</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            webui_pkey = /dir/webui-key.pem
+            @endcode</td>
+    </tr>
+</table>
+
+### webui_cert
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            A certificate of your own for the web UI, followed by any intermediate certificates.
+            <br><br>
+            When this is empty, Sunshine makes a certificate authority for this host and uses it to sign a
+            certificate for the host's name, its `.local` name and its private network addresses. Install the authority
+            on a device, from the Troubleshooting page or port 47989 at `/ca.crt`, and its browsers open the web UI
+            without a warning. The web UI certificate is renewed automatically, which needs nothing on the devices.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">Empty, Sunshine generates one.</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            webui_cert = /dir/webui-fullchain.pem
             @endcode</td>
     </tr>
 </table>

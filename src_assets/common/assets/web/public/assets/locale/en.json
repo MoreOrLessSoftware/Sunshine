@@ -9,7 +9,7 @@
     "cancel": "Cancel",
     "close": "Close",
     "csrf_error": "CSRF Protection Error",
-    "csrf_error_desc": "The request was blocked by CSRF protection. If you are accessing Sunshine from a non-default URL or reverse proxy, add that origin to the 'csrf_allowed_origins' option in your configuration.",
+    "csrf_error_desc": "The request was blocked by CSRF protection. If you are accessing Sunshine through a reverse proxy that changes the Host header, add its origin to the 'csrf_allowed_origins' option in your configuration.",
     "disabled": "Disabled",
     "disabled_def": "Disabled (default)",
     "disabled_def_cbox": "Default: unchecked",
@@ -300,7 +300,7 @@
     "category_videotoolbox_encoder": "VideoToolbox Encoder",
     "category_vulkan_encoder": "Vulkan Encoder",
     "cert": "Certificate",
-    "cert_desc": "The certificate used for the web UI and Moonlight client pairing. For best compatibility, this should have an RSA-2048 public key.",
+    "cert_desc": "The certificate used for Moonlight client pairing. Changing it means pairing every client again. For best compatibility, this should have an RSA-2048 public key.",
     "channels": "Maximum Connected Clients",
     "channels_desc_1": "Sunshine can allow a single streaming session to be shared with multiple clients simultaneously.",
     "channels_desc_2": "Some hardware encoders may have limitations that reduce performance with multiple streams.",
@@ -313,7 +313,7 @@
     "credentials_file": "Credentials File",
     "credentials_file_desc": "Store Username/Password separately from Sunshine's state file.",
     "csrf_allowed_origins": "CSRF Allowed Origins",
-    "csrf_allowed_origins_desc": "Comma-separated list of additional allowed origins for CSRF protection (appended to defaults: localhost variants and web UI port). Only add origins you trust. Each origin must include protocol and host (e.g., https://example.com).",
+    "csrf_allowed_origins_desc": "Comma-separated list of other origins allowed to change settings. The Web UI works from any of this host's addresses without it; only a reverse proxy that changes the Host header needs it. Only add origins you trust. Each origin must include protocol and host (e.g., https://example.com).",
     "dd_config_ensure_active": "Activate the display automatically",
     "dd_config_ensure_only_display": "Deactivate other displays and activate only the specified display",
     "dd_config_ensure_primary": "Activate the display automatically and make it a primary display",
@@ -494,7 +494,7 @@
     "ping_timeout": "Ping Timeout",
     "ping_timeout_desc": "How long to wait in milliseconds for data from moonlight before shutting down the stream",
     "pkey": "Private Key",
-    "pkey_desc": "The private key used for the web UI and Moonlight client pairing. For best compatibility, this should be an RSA-2048 private key.",
+    "pkey_desc": "The private key used for Moonlight client pairing. For best compatibility, this should be an RSA-2048 private key.",
     "plugin_manage": "Manage Plugin",
     "plugin_save_failed": "Some plugin options couldn't be saved. Their pages show why.",
     "plugins_active_count": "no plugins active | 1 plugin active | {count} plugins active",
@@ -594,7 +594,13 @@
     "wan_encryption_mode": "WAN Encryption Mode",
     "wan_encryption_mode_1": "Enabled for supported clients (default)",
     "wan_encryption_mode_2": "Required for all clients",
-    "wan_encryption_mode_desc": "This determines when encryption will be used when streaming over the Internet. Encryption can reduce streaming performance, particularly on less powerful hosts and clients."
+    "wan_encryption_mode_desc": "This determines when encryption will be used when streaming over the Internet. Encryption can reduce streaming performance, particularly on less powerful hosts and clients.",
+    "webui_basic_auth": "Allow Basic Authentication for Scripts",
+    "webui_basic_auth_desc": "Let scripts and other tools send the Web UI username and password with each API request. Browsers always use the login page.",
+    "webui_cert": "Web UI Certificate",
+    "webui_cert_desc": "A certificate of your own for the Web UI, including any intermediate certificates. Leave empty to use one Sunshine generates; see Troubleshooting to make your devices trust it.",
+    "webui_pkey": "Web UI Private Key",
+    "webui_pkey_desc": "The private key for your own Web UI certificate. Leave empty to use the one Sunshine generates."
   },
   "connection": {
     "elapsed": "({seconds} s)",
@@ -706,6 +712,14 @@
     "theme_sunshine": "Sunshine",
     "toggle_theme": "Theme",
     "troubleshoot": "Troubleshooting"
+  },
+  "login": {
+    "failed": "Couldn't log in. Check that Sunshine is running and try again.",
+    "invalid": "Invalid username or password.",
+    "remember": "Keep me logged in for 30 days",
+    "submit": "Log In",
+    "throttled": "Too many failed logins. Try again in {seconds} seconds.",
+    "title": "Log in to Sunshine"
   },
   "logout": {
     "logged_out": "Logged Out",
@@ -901,6 +915,17 @@
     "third_party_notice": "Third Party Notice"
   },
   "troubleshooting": {
+    "cert_android": "Android: in Settings, search for \"CA certificate\", choose to install one anyway, and pick the downloaded file.",
+    "cert_apple": "iPhone, iPad and Mac: install the downloaded profile or certificate, then turn on full trust for it (on iPhone and iPad: Settings, General, About, Certificate Trust Settings).",
+    "cert_custom": "The Web UI uses the certificate set in the configuration, so there is nothing to install.",
+    "cert_desc": "Install this host's certificate authority on a device once, and its browsers open the Web UI without a security warning. It can only vouch for this host's names and private network addresses.",
+    "cert_download": "Download Certificate",
+    "cert_fingerprint": "SHA-256 fingerprint, to compare with what the device shows:",
+    "cert_linux": "Linux: add the file to the system's trusted certificates, and to Firefox under Settings, Certificates if you use it.",
+    "cert_open": "On another device, download it from:",
+    "cert_title": "Trust This Host",
+    "cert_urls": "Then open the Web UI at one of these addresses:",
+    "cert_windows": "Windows: open the file, choose Install Certificate, then Local Machine, and place it in \"Trusted Root Certification Authorities\".",
     "dd_reset": "Reset Persistent Display Device Settings",
     "dd_reset_desc": "If Sunshine is stuck trying to restore the changed display device settings, you can reset the settings and proceed to restore the display state manually.",
     "dd_reset_error": "Error while resetting persistence!",
@@ -996,6 +1021,6 @@
     "create_creds_alert": "The credentials below are needed to access Sunshine's Web UI. Keep them safe, since you will never see them again!",
     "greeting": "Welcome to Sunshine!",
     "login": "Login",
-    "welcome_success": "This page will reload soon, your browser will ask you for the new credentials"
+    "welcome_success": "You are logged in. Taking you to Sunshine..."
   }
 }

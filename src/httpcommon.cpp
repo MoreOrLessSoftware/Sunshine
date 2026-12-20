@@ -31,6 +31,7 @@
 #include "rtsp.h"
 #include "utility.h"
 #include "uuid.h"
+#include "webui_auth.h"
 
 namespace http {
   using namespace std::literals;
@@ -71,6 +72,9 @@ namespace http {
     } else if (reload_user_creds(config::sunshine.credentials_file)) {
       return -1;
     }
+
+    // Web UI logins survive restarts, except with a fresh state
+    webui_auth::sessions().open(clean_slate ? fs::path {} : fs::path {config::sunshine.credentials_file}.parent_path() / "webui_sessions.json");
     return 0;
   }
 
@@ -98,7 +102,7 @@ namespace http {
     auto salt = crypto::rand_alphabet(16);
     outputTree.put("username", username);
     outputTree.put("salt", salt);
-    outputTree.put("password", util::hex(crypto::hash(password + salt)).to_string());
+    outputTree.put("password", webui_auth::hash_password(password, salt));
     try {
       pt::write_json(file, outputTree);
     } catch (std::exception &e) {

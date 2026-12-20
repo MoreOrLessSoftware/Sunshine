@@ -46,6 +46,20 @@ const config = ref(props.config)
       <div class="form-text">{{ $t('config.cert_desc') }}</div>
     </div>
 
+    <!-- Web UI Private Key -->
+    <div class="mb-3">
+      <label for="webui_pkey" class="form-label">{{ $t('config.webui_pkey') }}</label>
+      <input type="text" class="form-control" id="webui_pkey" placeholder="/dir/webui-key.pem" v-model="config.webui_pkey" />
+      <div class="form-text">{{ $t('config.webui_pkey_desc') }}</div>
+    </div>
+
+    <!-- Web UI Certificate -->
+    <div class="mb-3">
+      <label for="webui_cert" class="form-label">{{ $t('config.webui_cert') }}</label>
+      <input type="text" class="form-control" id="webui_cert" placeholder="/dir/webui-fullchain.pem" v-model="config.webui_cert" />
+      <div class="form-text">{{ $t('config.webui_cert_desc') }}</div>
+    </div>
+
     <!-- State File -->
     <div class="mb-3">
       <label for="file_state" class="form-label">{{ $t('config.file_state') }}</label>
