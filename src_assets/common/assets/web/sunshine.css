@@ -3141,6 +3141,17 @@ p {
     vertical-align: middle;
 }
 
+/* The stages of a session trace on the Troubleshooting page: tighter than a small table, and only as wide as
+   its columns */
+.table.trace-stages {
+    width: auto;
+}
+
+.table.trace-stages thead th,
+.table.trace-stages tbody td {
+    padding: 0.25rem 0.75rem;
+}
+
 /* Delete bar on the Troubleshooting page, pinned to the bottom while session traces are selected.
    The spacer gives the page room below its content so the bar never covers the last trace. */
 .trace-delete-bar {

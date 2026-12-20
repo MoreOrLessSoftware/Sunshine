@@ -138,7 +138,7 @@
         <p>{{ $t('troubleshooting.traces_desc') }}</p>
         <p v-if="traces.length === 0" class="text-muted mb-0">{{ $t('troubleshooting.traces_none') }}</p>
         <div class="list-group" v-else>
-          <div class="list-group-item px-2 py-2" :class="{ 'list-group-item-danger': selectedTraces.includes(trace.name) }" v-for="trace in traces" :key="trace.name">
+          <div class="list-group-item px-2 py-2" :class="{ 'list-group-item-danger': selectedTraces.includes(trace.name) }" v-for="trace in shownTraces" :key="trace.name">
             <!-- On small screens the size and actions drop to a row of their own below the summary -->
             <div class="d-flex flex-column flex-sm-row align-items-stretch align-items-sm-center gap-2 gap-sm-3">
               <div class="flex-grow-1" style="min-width: 0">
@@ -212,7 +212,7 @@
                 </span>
               </p>
               <div class="table-responsive">
-                <table class="table table-sm small mb-0">
+                <table class="table table-sm small mb-0 trace-stages">
                   <thead>
                     <tr>
                       <th>{{ $t('troubleshooting.traces_stage') }}</th>
@@ -236,6 +236,11 @@
             </div>
           </div>
         </div>
+        <button class="btn btn-sm btn-outline-secondary mt-2" v-if="traces.length > collapsedTraceCount" @click="tracesExpanded = !tracesExpanded">
+          <chevron-up :size="16" class="icon" v-if="tracesExpanded"></chevron-up>
+          <chevron-down :size="16" class="icon" v-else></chevron-down>
+          {{ tracesExpanded ? $t('troubleshooting.traces_show_fewer') : $t('troubleshooting.traces_show_more', { count: traces.length - collapsedTraceCount }) }}
+        </button>
         <!-- Pinned while traces are selected, so it stays in reach while scrolling through them -->
         <div class="trace-delete-bar" v-if="selectedTraces.length" role="region" :aria-label="$t('troubleshooting.traces_delete')">
           <div class="card shadow-lg border-danger bg-danger-subtle">
@@ -353,6 +358,9 @@
           logsCopied: false,
           logs: 'Loading...',
           traces: [],
+          // The newest traces show until the rest are asked for
+          collapsedTraceCount: 5,
+          tracesExpanded: false,
           expandedTrace: null,
           rerunning: [],
           selectedTraces: [],
@@ -369,6 +377,13 @@
         };
       },
       computed: {
+        /**
+         * The traces to list: the newest few, or all of them once the rest are shown.
+         */
+        shownTraces() {
+          return this.tracesExpanded ? this.traces : this.traces.slice(0, this.collapsedTraceCount);
+        },
+
         /**
          * Whether a step of the latest restore of the displays failed.
          */

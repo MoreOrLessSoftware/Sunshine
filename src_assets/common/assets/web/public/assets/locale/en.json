@@ -973,6 +973,8 @@
     "traces_rerun": "Run the plugins that add to session traces again",
     "traces_rerun_started": "The plugins are adding to the session again. This list refreshes in a minute.",
     "traces_select_delete": "Select for deletion. Shift-click to also select the traces above, up to the nearest selected one.",
+    "traces_show_fewer": "Show fewer",
+    "traces_show_more": "Show {count} more",
     "traces_show_stages": "Show stages",
     "traces_stage": "Stage",
     "traces_stage_capture_to_present": "Capture to present: host present to client present",
