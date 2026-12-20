@@ -158,6 +158,12 @@ curl -u user:pass -H "X-CSRF-Token: your_token_here" \
 ## POST /api/plugins/update
 @copydoc confighttp::updatePlugin()
 
+## GET /api/restore-displays
+@copydoc confighttp::restoreDisplays()
+
+## POST /api/restore-displays
+@copydoc confighttp::restoreDisplays()
+
 ## POST /api/reset-display-device-persistence
 @copydoc confighttp::resetDisplayDevicePersistence()
 

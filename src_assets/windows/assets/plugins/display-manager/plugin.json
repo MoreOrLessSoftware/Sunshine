@@ -13,7 +13,8 @@
   "scripts": {
     "install": "install.ps1",
     "do": "do.ps1",
-    "undo": "undo.ps1"
+    "undo": "undo.ps1",
+    "restore_displays": "undo.ps1"
   },
   "options": [
     {

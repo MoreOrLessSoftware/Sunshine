@@ -482,6 +482,8 @@ namespace confighttp {
 
   void closeApp(const resp_https_t &response, const req_https_t &request);
 
+  void restoreDisplays(const resp_https_t &response, const req_https_t &request);
+
   void resetPortalToken(const resp_https_t &response, const req_https_t &request);
 
 #ifdef SUNSHINE_TESTS

@@ -919,6 +919,57 @@ namespace display_device {
     });
   }
 
+#ifdef _WIN32
+  bool turn_on_all_displays(WinDisplayDeviceInterface &dd_api) {
+    if (!dd_api.isApiAccessAvailable()) {
+      BOOST_LOG(error) << "Can't turn on the displays: no access to the display configuration"sv;
+      return false;
+    }
+
+    const auto devices = dd_api.enumAvailableDevices();
+    if (devices.empty()) {
+      BOOST_LOG(error) << "Can't turn on the displays: none are connected"sv;
+      return false;
+    }
+
+    // Keep the displays that are on as they are, then add each one that is off on its own, as Extend does
+    auto topology = dd_api.getCurrentTopology();
+    std::vector<std::string> turned_on;
+    for (const auto &device : devices) {
+      const bool on = std::ranges::any_of(topology, [&device](const auto &group) {
+        return std::ranges::find(group, device.m_device_id) != group.end();
+      });
+      if (!on) {
+        topology.push_back({device.m_device_id});
+        turned_on.push_back(device.m_friendly_name.empty() ? device.m_display_name : device.m_friendly_name);
+      }
+    }
+    if (turned_on.empty()) {
+      BOOST_LOG(info) << "Every connected display is on already"sv;
+      return true;
+    }
+
+    const auto names = boost::algorithm::join(turned_on, ", ");
+    if (!dd_api.isTopologyValid(topology) || !dd_api.setTopology(topology)) {
+      BOOST_LOG(error) << "Couldn't turn on the displays that are off: "sv << names;
+      return false;
+    }
+    BOOST_LOG(info) << "Turned on the displays that were off: "sv << names;
+    return true;
+  }
+#endif
+
+  bool turn_on_all_displays() {
+#ifdef _WIN32
+    std::lock_guard lock {DD_DATA.mutex};
+    WinDisplayDevice dd_api {std::make_shared<WinApiLayer>()};
+    return turn_on_all_displays(dd_api);
+#else
+    BOOST_LOG(warning) << "Turning displays on isn't supported on this platform"sv;
+    return false;
+#endif
+  }
+
   EnumeratedDeviceList enumerate_devices() {
     std::lock_guard lock {DD_DATA.mutex};
     if (!DD_DATA.sm_instance) {

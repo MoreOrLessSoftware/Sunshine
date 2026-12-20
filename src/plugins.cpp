@@ -150,6 +150,7 @@ namespace plugins {
       fetcher_t fetcher = fetch_https;  ///< Downloads plugins imported from a URL.
       std::unordered_map<std::string, update_check_t> updates;  ///< Last check for updates keyed by plugin ID.
       std::chrono::milliseconds choices_timeout = DEFAULT_CHOICES_TIMEOUT;  ///< How long `list_choices()` lets a choices script run.
+      std::chrono::milliseconds restore_timeout = RESTORE_DISPLAYS_TIMEOUT;  ///< How long each restore displays script may run.
     };
 
     /**
@@ -1653,10 +1654,11 @@ namespace plugins {
           !read_string(scripts, "disconnect", manifest.scripts.disconnect_script, error) ||
           !read_string(scripts, "apply", manifest.scripts.apply, error) ||
           !read_string(scripts, "status", manifest.scripts.status, error) ||
-          !read_string(scripts, "session_trace", manifest.scripts.session_trace, error)) {
+          !read_string(scripts, "session_trace", manifest.scripts.session_trace, error) ||
+          !read_string(scripts, "restore_displays", manifest.scripts.restore_displays, error)) {
         return std::nullopt;
       }
-      for (const auto *script : {&manifest.scripts.install, &manifest.scripts.uninstall, &manifest.scripts.do_script, &manifest.scripts.undo_script, &manifest.scripts.connect_script, &manifest.scripts.disconnect_script, &manifest.scripts.apply, &manifest.scripts.status, &manifest.scripts.session_trace}) {
+      for (const auto *script : {&manifest.scripts.install, &manifest.scripts.uninstall, &manifest.scripts.do_script, &manifest.scripts.undo_script, &manifest.scripts.connect_script, &manifest.scripts.disconnect_script, &manifest.scripts.apply, &manifest.scripts.status, &manifest.scripts.session_trace, &manifest.scripts.restore_displays}) {
         if (!is_valid_script(*script, dir, error)) {
           return std::nullopt;
         }
@@ -3729,6 +3731,41 @@ namespace plugins {
     };
 
     /**
+     * @brief Run a script, stopping it once a timeout passes.
+     *
+     * @param runner Runs the script.
+     * @param command Command line that runs the script.
+     * @param elevated Whether to run it as administrator.
+     * @param env Variables added to Sunshine's environment.
+     * @param working_dir Directory the script starts in.
+     * @param log_file File that receives the script's output.
+     * @param timeout Longest the script may run.
+     * @param timed_out Set to whether the script was stopped for running too long.
+     * @return The script's exit code.
+     */
+    int run_with_timeout(const script_runner_t &runner, const std::string &command, bool elevated, const std::map<std::string, std::string> &env, const fs::path &working_dir, const fs::path &log_file, std::chrono::milliseconds timeout, bool &timed_out) {
+      std::stop_source stop;
+      int exit_code;
+      {
+        // Stops the script once the timeout passes, unless the script finished first and stopped this thread.
+        std::jthread watchdog([&stop, timeout](std::stop_token finished) {
+          std::mutex mutex;
+          std::condition_variable_any cv;
+          std::unique_lock lock {mutex};
+          cv.wait_for(lock, finished, timeout, [] {
+            return false;
+          });
+          if (!finished.stop_requested()) {
+            stop.request_stop();
+          }
+        });
+        exit_code = runner(command, elevated, env, working_dir, log_file, stop.get_token());
+      }
+      timed_out = stop.stop_requested();
+      return exit_code;
+    }
+
+    /**
      * @brief Run a user script, then read and delete the file it wrote.
      *
      * @param script Script to run.
@@ -3750,29 +3787,14 @@ namespace plugins {
       }
 
       BOOST_LOG(info) << "Running plugin script ["sv << script.command << ']';
-      std::stop_source stop;
-      int exit_code;
-      {
-        // Stops the script once the timeout passes, unless the script finished first and stopped this thread.
-        std::jthread watchdog([&stop, timeout = script.timeout](std::stop_token finished) {
-          std::mutex mutex;
-          std::condition_variable_any cv;
-          std::unique_lock lock {mutex};
-          cv.wait_for(lock, finished, timeout, [] {
-            return false;
-          });
-          if (!finished.stop_requested()) {
-            stop.request_stop();
-          }
-        });
-        exit_code = script.runner(script.command, false, script.env, script.data_dir, log_file, stop.get_token());
-      }
+      bool timed_out = false;
+      const int exit_code = run_with_timeout(script.runner, script.command, false, script.env, script.data_dir, log_file, script.timeout, timed_out);
 
       auto remove_result = util::fail_guard([&result_file]() {
         std::error_code ignored;
         fs::remove(result_file, ignored);
       });
-      if (stop.stop_requested()) {
+      if (timed_out) {
         reason = std::format("the {} script did not finish within {} seconds", output.kind, std::chrono::ceil<std::chrono::seconds>(script.timeout).count());
         return false;
       }
@@ -4046,6 +4068,80 @@ namespace plugins {
     }
   }
 
+  std::vector<restore_result_t> run_restore_display_scripts() {
+    auto &reg = registry();
+    /**
+     * @brief A restore displays script to run, with what it needs.
+     */
+    struct pending_t {
+      restore_result_t result;  ///< What the script did, filled in once it ran.
+      std::string command;  ///< Command line that runs the script.
+      bool elevated = false;  ///< Whether it runs as administrator.
+      std::map<std::string, std::string> env;  ///< Its environment.
+      fs::path working_dir;  ///< The plugin's data folder.
+      fs::path log_file;  ///< The plugin's log.
+    };
+    std::vector<pending_t> pending;
+    script_runner_t runner;
+    std::chrono::milliseconds timeout;
+    {
+      std::scoped_lock lock {reg.mutex};
+      if (!reg.session_ready()) {
+        BOOST_LOG(warning) << "No user is signed in, so no plugin restores the displays"sv;
+        return {};
+      }
+      runner = reg.runner;
+      timeout = reg.restore_timeout;
+      for (const auto &manifest : reg.manifests) {
+        const auto *state = find_state(reg, manifest.id);
+        if (manifest.scripts.restore_displays.empty() || !state || !state->installed) {
+          continue;
+        }
+        if (needs_reinstall(manifest, *state)) {
+          BOOST_LOG(warning) << "Plugin ["sv << manifest.id << "] doesn't restore the displays until it is reinstalled"sv;
+          continue;
+        }
+        pending_t script;
+        script.result.id = manifest.id;
+        script.result.name = manifest.name;
+        script.command = script_command(manifest.dir / manifest.scripts.restore_displays);
+        script.elevated = manifest.elevated;
+        script.env = script_env(manifest, effective_options(reg, manifest), reg.paths);
+        script.working_dir = plugin_data_dir(reg.paths, manifest.id);
+        script.log_file = plugin_log_file(reg.paths, manifest.id);
+        pending.emplace_back(std::move(script));
+      }
+    }
+
+    std::vector<restore_result_t> results;
+    for (auto &script : pending) {
+      std::error_code ec;
+      fs::create_directories(script.working_dir, ec);
+      if (std::unique_ptr<FILE, decltype(&std::fclose)> file {open_shared(script.log_file, L"a"), &std::fclose}; file) {
+        std::fputs("Restoring the displays\n", file.get());
+      }
+
+      BOOST_LOG(info) << "Running plugin script ["sv << script.command << ']';
+      bool timed_out = false;
+      const int exit_code = run_with_timeout(runner, script.command, script.elevated, script.env, script.working_dir, script.log_file, timeout, timed_out);
+      auto &result = script.result;
+      if (timed_out) {
+        result.error = std::format("the restore displays script did not finish within {} seconds", std::chrono::ceil<std::chrono::seconds>(timeout).count());
+      } else if (exit_code != 0) {
+        result.error = std::format("the restore displays script failed with exit code {}", exit_code);
+      } else {
+        result.ok = true;
+      }
+      if (result.ok) {
+        BOOST_LOG(info) << "Plugin ["sv << result.id << "] restored the displays"sv;
+      } else {
+        BOOST_LOG(error) << "Plugin ["sv << result.id << "] couldn't restore the displays: "sv << result.error;
+      }
+      results.emplace_back(std::move(result));
+    }
+    return results;
+  }
+
   nlohmann::json plugin_notices() {
     auto &reg = registry();
     std::vector<std::pair<std::string, std::string>> reporting;  // ID and name of each plugin to ask
@@ -4087,6 +4183,12 @@ namespace plugins {
     auto &reg = registry();
     std::scoped_lock lock {reg.mutex};
     reg.choices_timeout = timeout;
+  }
+
+  void set_restore_displays_timeout_for_testing(std::chrono::milliseconds timeout) {
+    auto &reg = registry();
+    std::scoped_lock lock {reg.mutex};
+    reg.restore_timeout = timeout;
   }
 
   void wait_for_task() {

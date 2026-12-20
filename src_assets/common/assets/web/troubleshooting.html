@@ -20,12 +20,20 @@
         <a href="./plugins">{{ $t('troubleshooting.open_plugins') }}</a>
       </span>
     </div>
-    <!-- End the current session or restart Sunshine -->
+    <!-- End the current session, restore the displays or restart Sunshine -->
     <div class="card my-4">
       <div class="card-body">
-        <h2 id="session">{{ $t('troubleshooting.end_or_restart') }}</h2>
-        <p>{{ $t('troubleshooting.end_session_desc') }}</p>
-        <p>{{ $t('troubleshooting.restart_sunshine_desc') }}</p>
+        <h2 id="session">{{ $t('troubleshooting.restore_or_restart') }}</h2>
+        <dl class="mb-3">
+          <dt>{{ $t('troubleshooting.end_session') }}</dt>
+          <dd>{{ $t('troubleshooting.end_session_desc') }}</dd>
+          <template v-if="platform === 'windows'">
+            <dt>{{ $t('troubleshooting.restore_displays') }}</dt>
+            <dd>{{ $t('troubleshooting.restore_displays_desc') }}</dd>
+          </template>
+          <dt>{{ $t('troubleshooting.restart_sunshine') }}</dt>
+          <dd class="mb-0">{{ $t('troubleshooting.restart_sunshine_desc') }}</dd>
+        </dl>
         <div class="alert alert-success" v-if="endSessionStatus === 'ending'">
           <check-circle :size="18" class="icon"></check-circle>
           {{ $t('troubleshooting.end_session_success') }}
@@ -37,14 +45,34 @@
           <alert-circle :size="18" class="icon"></alert-circle>
           {{ $t('troubleshooting.end_session_error') }}
         </div>
+        <div class="alert alert-secondary" v-if="restore.running">
+          <span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span>
+          {{ $t('troubleshooting.restore_displays_running') }}
+        </div>
+        <div class="alert" :class="restoreFailed ? 'alert-warning' : 'alert-success'" v-else-if="restore.shown && restore.steps.length">
+          <div class="fw-semibold mb-1">{{ $t(restoreFailed ? 'troubleshooting.restore_displays_partly' : 'troubleshooting.restore_displays_done') }}</div>
+          <div v-for="(step, i) in restore.steps" :key="i" class="d-flex align-items-start gap-2">
+            <check :size="16" class="icon flex-shrink-0 mt-1" v-if="step.ok"></check>
+            <x-circle :size="16" class="icon flex-shrink-0 mt-1" v-else></x-circle>
+            <span>{{ $t('troubleshooting.restore_step_' + step.kind, {name: step.name}) }}<template v-if="step.error">: {{ step.error }}</template></span>
+          </div>
+        </div>
+        <div class="alert alert-danger" v-if="restore.error">
+          <alert-circle :size="18" class="icon"></alert-circle>
+          {{ $t('troubleshooting.restore_displays_error') }}
+        </div>
         <div class="alert alert-success" v-if="restartPressed === true">
           <check-circle :size="18" class="icon"></check-circle>
           {{ $t('troubleshooting.restart_sunshine_success') }}
         </div>
         <div class="d-flex flex-wrap gap-2">
-          <button class="btn btn-warning" :disabled="endSessionPressed || restartPressed" @click="endSession">
+          <button class="btn btn-warning" :disabled="endSessionPressed || restore.running || restartPressed" @click="endSession">
             <x-circle :size="18" class="icon"></x-circle>
             {{ $t('troubleshooting.end_session') }}
+          </button>
+          <button class="btn btn-warning" v-if="platform === 'windows'" :disabled="restore.running || restartPressed" @click="restoreDisplays">
+            <monitor-check :size="18" class="icon"></monitor-check>
+            {{ $t('troubleshooting.restore_displays') }}
           </button>
           <button class="btn btn-warning" :disabled="restartPressed" @click="restart">
             <refresh-cw :size="18" class="icon"></refresh-cw>
@@ -93,27 +121,6 @@
           <button class="btn btn-warning" :disabled="portalResetPressed" @click="resetPortalToken">
             <rotate-ccw :size="18" class="icon"></rotate-ccw>
             {{ $t('troubleshooting.portal_reset') }}
-          </button>
-        </div>
-      </div>
-    </div>
-    <!-- Reset persistent display device settings -->
-    <div class="card my-4" v-if="platform === 'windows'">
-      <div class="card-body">
-        <h2 id="dd_reset">{{ $t('troubleshooting.dd_reset') }}</h2>
-        <p style="white-space: pre-line">{{ $t('troubleshooting.dd_reset_desc') }}</p>
-        <div class="alert alert-success" v-if="ddResetStatus === true">
-          <check-circle :size="18" class="icon"></check-circle>
-          {{ $t('troubleshooting.dd_reset_success') }}
-        </div>
-        <div class="alert alert-danger" v-if="ddResetStatus === false">
-          <alert-circle :size="18" class="icon"></alert-circle>
-          {{ $t('troubleshooting.dd_reset_error') }}
-        </div>
-        <div>
-          <button class="btn btn-warning" :disabled="ddResetPressed" @click="ddResetPersistence">
-            <rotate-ccw :size="18" class="icon"></rotate-ccw>
-            {{ $t('troubleshooting.dd_reset') }}
           </button>
         </div>
       </div>
@@ -307,6 +314,7 @@
       Copy,
       Download,
       Gamepad2,
+      MonitorCheck,
       RefreshCw,
       RotateCcw,
       Search,
@@ -328,6 +336,7 @@
         Copy,
         Download,
         Gamepad2,
+        MonitorCheck,
         RefreshCw,
         RotateCcw,
         Search,
@@ -339,8 +348,8 @@
           endSessionPressed: false,
           // "ending", "none" when there was nothing to end, or "error"
           endSessionStatus: null,
-          ddResetPressed: false,
-          ddResetStatus: null,
+          // The latest restore of the displays: shown once this page started one
+          restore: {running: false, shown: false, error: false, steps: []},
           logsCopied: false,
           logs: 'Loading...',
           traces: [],
@@ -360,6 +369,13 @@
         };
       },
       computed: {
+        /**
+         * Whether a step of the latest restore of the displays failed.
+         */
+        restoreFailed() {
+          return this.restore.steps.some((step) => !step.ok);
+        },
+
         actualLogs() {
           if (!this.logFilter) return this.logs;
           const filterLower = this.logFilter.toLowerCase();
@@ -699,6 +715,33 @@
             console.error('Failed to copy logs:', err);
           });
         },
+        /**
+         * Restore the displays, then show what each step did once it has finished.
+         */
+        async restoreDisplays() {
+          this.restore = {running: true, shown: true, error: false, steps: []};
+          try {
+            const started = await apiFetch("./api/restore-displays", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json"
+              }
+            }).then((r) => r.json());
+            if (!started.status) {
+              throw new Error(started.error);
+            }
+            // Ending a session and the plugins' scripts can take a while
+            let status;
+            do {
+              await new Promise((resolve) => setTimeout(resolve, 1000));
+              status = await apiFetch("./api/restore-displays").then((r) => r.json());
+            } while (status.running);
+            this.restore = {running: false, shown: true, error: false, steps: status.steps};
+          } catch (e) {
+            console.error('Failed to restore the displays:', e);
+            this.restore = {running: false, shown: true, error: true, steps: []};
+          }
+        },
         async restart() {
           this.restartPressed = true;
           try {
@@ -731,23 +774,6 @@
             .catch(() => {
               this.portalResetPressed = false;
               this.portalResetStatus = false;
-            });
-        },
-        ddResetPersistence() {
-          this.ddResetPressed = true;
-          apiFetch("/api/reset-display-device-persistence", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json"
-            }
-          })
-            .then((r) => r.json())
-            .then((r) => {
-              this.ddResetPressed = false;
-              this.ddResetStatus = r.status;
-              setTimeout(() => {
-                this.ddResetStatus = null;
-              }, 5000);
             });
         },
         navigateToLog(direction) {

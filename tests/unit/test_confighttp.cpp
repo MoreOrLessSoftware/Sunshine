@@ -32,6 +32,7 @@
 
 // local includes
 #include <src/client_commands.h>
+#include <src/display_restore.h>
 #include <src/config.h>
 #include <src/confighttp.h>
 #include <src/crypto.h>
@@ -299,6 +300,8 @@ protected:
 
     // Add a route to test getPage (requires auth)
     server->resource["^/close-app-test$"]["POST"] = confighttp::closeApp;
+    server->resource["^/restore-displays-test$"]["GET"] = confighttp::restoreDisplays;
+    server->resource["^/restore-displays-test$"]["POST"] = confighttp::restoreDisplays;
 
     server->resource["^/page-test$"]["GET"] = [](
                                                 const std::shared_ptr<SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> &response,
@@ -521,6 +524,8 @@ INSTANTIATE_TEST_SUITE_P(
     endpoint_request_t {"BrowseDirectory", "GET", "/browse-test", ""},
     endpoint_request_t {"PairingList", "GET", "/pairing-test", ""},
     endpoint_request_t {"CloseApp", "POST", "/close-app-test", ""},
+    endpoint_request_t {"RestoreDisplays", "POST", "/restore-displays-test", ""},
+    endpoint_request_t {"RestoreDisplaysStatus", "GET", "/restore-displays-test", ""},
     endpoint_request_t {"PortalTokenReset", "POST", "/portal-token-reset-test", ""},
     endpoint_request_t {"Plugins", "GET", "/plugins-test", ""},
     endpoint_request_t {"PluginLog", "GET", "/plugins-log-test?id=p", ""},
@@ -549,6 +554,7 @@ INSTANTIATE_TEST_SUITE_P(
   testing::Values(
     endpoint_request_t {"CsrfValidation", "POST", "/csrf-validate-test", ""},
     endpoint_request_t {"CloseApp", "POST", "/close-app-test", ""},
+    endpoint_request_t {"RestoreDisplays", "POST", "/restore-displays-test", ""},
     endpoint_request_t {"PortalTokenReset", "POST", "/portal-token-reset-test", ""},
     endpoint_request_t {"PluginRescan", "POST", "/plugins-rescan-test", ""}
   ),
@@ -564,6 +570,44 @@ TEST_F(ConfigHttpTest, CloseAppReportsWhenThereIsNoSessionToEnd) {
   const auto body = nlohmann::json::parse(response->content.string());
   EXPECT_TRUE(body["status"].get<bool>());
   EXPECT_FALSE(body["ending"].get<bool>());
+}
+
+TEST_F(ConfigHttpTest, RestoreDisplaysStartsARestoreAndReportsIt) {
+  display_restore::set_steps_for_testing({
+    .session_running = [] {
+      return false;
+    },
+    .end_session = [] {
+    },
+    .plugin_scripts = [] {
+      return std::vector<plugins::restore_result_t> {};
+    },
+    .reset_settings = [] {
+      return true;
+    },
+    .turn_on_displays = [] {
+      return false;
+    },
+  });
+  SimpleWeb::CaseInsensitiveMultimap headers;
+  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+
+  const auto started = client->request("POST", "/restore-displays-test", "", headers);
+  ASSERT_EQ(started->status_code, "200 OK");
+  const auto started_body = nlohmann::json::parse(started->content.string());
+  EXPECT_TRUE(started_body["status"].get<bool>());
+  EXPECT_TRUE(started_body["started"].get<bool>());
+
+  display_restore::wait_for_testing();
+  const auto status = client->request("GET", "/restore-displays-test", "", headers);
+  ASSERT_EQ(status->status_code, "200 OK");
+  const auto body = nlohmann::json::parse(status->content.string());
+  EXPECT_TRUE(body["status"].get<bool>());
+  EXPECT_FALSE(body["running"].get<bool>());
+  ASSERT_EQ(body["steps"].size(), 2);
+  EXPECT_EQ(body["steps"][1]["kind"], "displays");
+  EXPECT_FALSE(body["steps"][1]["ok"].get<bool>());
+  display_restore::reset_for_testing();
 }
 
 TEST_F(ConfigHttpTest, PairingMutationsRejectUnauthenticatedRestRequests) {

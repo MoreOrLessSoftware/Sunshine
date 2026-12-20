@@ -47,6 +47,7 @@
 #include "confighttp.h"
 #include "crypto.h"
 #include "display_device.h"
+#include "display_restore.h"
 #include "display_version.h"
 #include "file_handler.h"
 #include "globals.h"
@@ -2373,6 +2374,39 @@ namespace confighttp {
   }
 
   /**
+   * @brief Start restoring the displays, or report how the latest restore went.
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   *
+   * POST ends any session, runs the plugins' restore displays scripts, clears Sunshine's saved display settings and
+   * turns on every connected display, in the background. Its `started` is `false` when a restore was running already.
+   * GET returns `running` and the `steps` of the latest finished restore, each with `kind` (`session`, `plugin`,
+   * `settings` or `displays`), `ok`, and when set `name` (the plugin's) and `error`.
+   *
+   * @api_examples{/api/restore-displays| POST| null}
+   */
+  void restoreDisplays(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    print_req(request);
+
+    nlohmann::json output_tree;
+    if (request->method == "GET") {
+      output_tree = display_restore::status();
+    } else {
+      std::string client_id = get_client_id(request);
+      if (!validate_csrf_token(response, request, client_id)) {
+        return;
+      }
+      output_tree["started"] = display_restore::start();
+    }
+    output_tree["status"] = true;
+    send_response(response, output_tree);
+  }
+
+  /**
    * @brief Reset the display device persistence.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
@@ -3843,6 +3877,8 @@ namespace confighttp {
     server.resource["^/api/traces/([A-Za-z0-9_-]+)$"]["DELETE"] = deleteTrace;
     server.resource["^/api/traces/([A-Za-z0-9_-]+)/plugins$"]["POST"] = rerunTracePlugins;
     server.resource["^/api/reset-display-device-persistence$"]["POST"] = resetDisplayDevicePersistence;
+    server.resource["^/api/restore-displays$"]["GET"] = restoreDisplays;
+    server.resource["^/api/restore-displays$"]["POST"] = restoreDisplays;
     server.resource["^/api/reset-portal-token$"]["POST"] = resetPortalToken;
     server.resource["^/api/restart$"]["POST"] = restart;
 

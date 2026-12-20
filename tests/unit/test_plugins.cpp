@@ -5962,3 +5962,96 @@ TEST_F(PluginsSessionTraceScriptTest, ReadsTheScriptFromTheManifest) {
   EXPECT_FALSE(plugins::parse_manifest({{"id", "x"}, {"scripts", {{"session_trace", 1}}}}, builtin_dir / "a", true, error));
   EXPECT_FALSE(plugins::parse_manifest({{"id", "x"}, {"scripts", {{"session_trace", "../trace.ps1"}}}}, builtin_dir / "a", true, error));
 }
+
+/**
+ * @brief Test fixture with plugins that restore the displays, installed or not.
+ */
+class PluginsRestoreDisplaysTest: public PluginsTest {
+protected:
+  void SetUp() override {
+    PluginsTest::SetUp();
+    write_plugin(builtin_dir, "a", {{"id", "a"}, {"name", "Plugin A"}, {"order", 1}, {"scripts", {{"undo", "undo.ps1"}, {"restore_displays", "undo.ps1"}}}});
+    write_plugin(builtin_dir, "inactive", {{"id", "inactive"}, {"order", 2}, {"elevated", true}, {"scripts", {{"restore_displays", "restore.ps1"}}}});
+    write_plugin(builtin_dir, "uninstalled", {{"id", "uninstalled"}, {"scripts", {{"restore_displays", "restore.ps1"}}}});
+    write_plugin(builtin_dir, "stale", {{"id", "stale"}, {"version", "2.0"}, {"scripts", {{"restore_displays", "restore.ps1"}}}});
+    write_plugin(builtin_dir, "plain", {{"id", "plain"}});
+    write_text(state_file, R"({"plugins":{
+      "a":{"installed":true,"active":true},
+      "inactive":{"installed":true,"active":false},
+      "uninstalled":{"installed":false},
+      "stale":{"installed":true,"active":true,"installed_version":"1.0"},
+      "plain":{"installed":true,"active":true}
+    }})");
+    plugins::load(paths());
+  }
+
+  void TearDown() override {
+    plugins::set_restore_displays_timeout_for_testing(plugins::RESTORE_DISPLAYS_TIMEOUT);
+    PluginsTest::TearDown();
+  }
+};
+
+TEST_F(PluginsRestoreDisplaysTest, RunsTheScriptOfEveryInstalledPluginLikeItsUndoScript) {
+  const auto results = plugins::run_restore_display_scripts();
+
+  ASSERT_EQ(results.size(), 2);
+  EXPECT_EQ(results[0].id, "a");
+  EXPECT_EQ(results[0].name, "Plugin A");
+  EXPECT_TRUE(results[0].ok);
+  EXPECT_TRUE(results[0].error.empty());
+  // Inactive plugins can still have left the displays changed
+  EXPECT_EQ(results[1].id, "inactive");
+  EXPECT_TRUE(results[1].ok);
+
+  ASSERT_EQ(calls.size(), 2);
+  EXPECT_EQ(calls[0].command, plugins::script_command(builtin_dir / "a" / "undo.ps1"));
+  EXPECT_FALSE(calls[0].elevated);
+  EXPECT_EQ(calls[0].working_dir, data_dir / "a");
+  EXPECT_EQ(calls[0].log_file, data_dir / "a.log");
+  EXPECT_EQ(fs::path(calls[0].env.at("SUNSHINE_PLUGIN_DATA_DIR")), data_dir / "a");
+  EXPECT_TRUE(read_text(calls[0].log_file).contains("Restoring the displays"));
+  EXPECT_EQ(calls[1].command, plugins::script_command(builtin_dir / "inactive" / "restore.ps1"));
+  EXPECT_TRUE(calls[1].elevated);
+}
+
+TEST_F(PluginsRestoreDisplaysTest, ReportsAScriptThatFails) {
+  runner_exit_code = 4;
+  const auto results = plugins::run_restore_display_scripts();
+
+  ASSERT_EQ(results.size(), 2);
+  EXPECT_FALSE(results[0].ok);
+  EXPECT_EQ(results[0].error, "the restore displays script failed with exit code 4");
+}
+
+TEST_F(PluginsRestoreDisplaysTest, StopsAScriptThatRunsTooLong) {
+  plugins::set_restore_displays_timeout_for_testing(50ms);
+  plugins::set_script_runner_for_testing([](const std::string &, bool, const std::map<std::string, std::string> &, const fs::path &, const fs::path &, std::stop_token stop) {
+    while (!stop.stop_requested()) {
+      std::this_thread::sleep_for(5ms);
+    }
+    return -1;
+  });
+  const auto results = plugins::run_restore_display_scripts();
+
+  ASSERT_EQ(results.size(), 2);
+  EXPECT_FALSE(results[0].ok);
+  EXPECT_EQ(results[0].error, "the restore displays script did not finish within 1 seconds");
+}
+
+TEST_F(PluginsRestoreDisplaysTest, RunsNothingWithoutASignedInUser) {
+  plugins::set_session_check_for_testing([] {
+    return false;
+  },
+                                         1ms);
+  EXPECT_TRUE(plugins::run_restore_display_scripts().empty());
+  EXPECT_TRUE(calls.empty());
+}
+
+TEST_F(PluginsRestoreDisplaysTest, ReadsTheScriptFromTheManifest) {
+  std::string error;
+  const auto manifest = plugins::parse_manifest({{"id", "x"}, {"scripts", {{"restore_displays", "restore.ps1"}}}}, builtin_dir / "inactive", true, error);
+  ASSERT_TRUE(manifest) << error;
+  EXPECT_EQ(manifest->scripts.restore_displays, "restore.ps1");
+  EXPECT_FALSE(plugins::parse_manifest({{"id", "x"}, {"scripts", {{"restore_displays", 1}}}}, builtin_dir / "inactive", true, error));
+  EXPECT_FALSE(plugins::parse_manifest({{"id", "x"}, {"scripts", {{"restore_displays", "../restore.ps1"}}}}, builtin_dir / "inactive", true, error));
+}

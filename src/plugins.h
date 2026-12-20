@@ -95,6 +95,11 @@ namespace plugins {
   constexpr std::chrono::milliseconds SESSION_TRACE_TIMEOUT = std::chrono::minutes(15);
 
   /**
+   * @brief Longest a restore displays script may run.
+   */
+  constexpr std::chrono::milliseconds RESTORE_DISPLAYS_TIMEOUT = std::chrono::minutes(1);
+
+  /**
    * @brief Most notices a status script may report.
    */
   constexpr std::size_t MAX_NOTICES = 10;
@@ -160,6 +165,7 @@ namespace plugins {
     std::string apply;  ///< Puts changed options into effect when they are saved. Always runs elevated.
     std::string status;  ///< Reports the plugin's state and notices for the web UI. Runs as the signed-in user.
     std::string session_trace;  ///< Adds to a session's trace once it is complete. Runs as the signed-in user.
+    std::string restore_displays;  ///< Undoes what the plugin did to the displays when asked to restore them.
   };
 
   /**
@@ -1014,6 +1020,35 @@ namespace plugins {
    * @param on_result Called with each script's result, before its output folder is removed.
    */
   void run_session_trace_scripts(const std::filesystem::path &folder, const std::string &trace_id, const std::function<void(const session_trace_result_t &)> &on_result);
+
+  /**
+   * @brief What a plugin's restore displays script did.
+   */
+  struct restore_result_t {
+    std::string id;  ///< The plugin's ID.
+    std::string name;  ///< The plugin's name.
+    bool ok = false;  ///< Whether the script exited with 0 in time.
+    std::string error;  ///< Why it didn't, when `ok` is `false`.
+  };
+
+  /**
+   * @brief Run the restore displays script of every installed plugin that has one, active or not.
+   *
+   * The scripts undo what the plugins did to the displays, such as for a stream that didn't end cleanly. Each runs
+   * like the plugin's undo script, as the signed-in user unless the plugin is `elevated`, one after another in plugin
+   * order, with its output added to the plugin's log. A script still running after RESTORE_DISPLAYS_TIMEOUT is
+   * stopped. A plugin that must be reinstalled first is skipped, and none run while no user is signed in.
+   *
+   * @return What each script did, in the order they ran.
+   */
+  std::vector<restore_result_t> run_restore_display_scripts();
+
+  /**
+   * @brief Replace how long `run_restore_display_scripts()` lets each script run.
+   *
+   * @param timeout Longest run time.
+   */
+  void set_restore_displays_timeout_for_testing(std::chrono::milliseconds timeout);
 
   /**
    * @brief Return the HTML file of a plugin's panel.

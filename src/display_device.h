@@ -27,6 +27,12 @@ namespace rtsp_stream {
   struct launch_session_t;
 }
 
+#ifdef _WIN32
+namespace display_device {
+  class WinDisplayDeviceInterface;
+}
+#endif
+
 namespace display_device {
   /**
    * @brief Initialize the implementation and perform the initial state recovery (if needed).
@@ -147,6 +153,36 @@ namespace display_device {
    * @examples_end
    */
   [[nodiscard]] EnumeratedDeviceList enumerate_devices();
+
+  /**
+   * @brief Turn on every connected display, as a failsafe for displays left off, such as by a plugin.
+   *
+   * Displays that are on stay as they are, including duplicated ones, and each display that is off is turned on
+   * next to them, as Windows' Extend does. Sunshine's own display settings are left alone: see reset_persistence().
+   *
+   * @return True when every connected display is on, false when one couldn't be turned on or the platform
+   *         can't turn displays on.
+   *
+   * @examples
+   * const bool all_on = turn_on_all_displays();
+   * @examples_end
+   */
+  [[nodiscard]] bool turn_on_all_displays();
+
+#ifdef _WIN32
+  /**
+   * @brief Turn on every connected display with the given display API, as turn_on_all_displays() does.
+   *
+   * @param dd_api The display API to use.
+   * @return True when every connected display is on.
+   *
+   * @examples
+   * display_device::WinDisplayDevice dd_api {std::make_shared<display_device::WinApiLayer>()};
+   * const bool all_on = turn_on_all_displays(dd_api);
+   * @examples_end
+   */
+  [[nodiscard]] bool turn_on_all_displays(WinDisplayDeviceInterface &dd_api);
+#endif
 
   /**
    * @brief A tag structure indicating that configuration parsing has failed.

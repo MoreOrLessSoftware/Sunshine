@@ -134,7 +134,7 @@ the **Plugins** page reads the feed of every plugin imported from a URL, and a p
 | `restart_after_change` | No | `true` when Sunshine must restart after the plugin is installed or uninstalled for the change to take effect, such as for a driver Sunshine looks for when it starts. The web UI then offers to restart Sunshine. Defaults to `false`. |
 | `default_active` | No    | `true` for a bundled plugin that Sunshine installs and activates the first time it starts with it. A user who uninstalls it keeps it uninstalled, and an install that fails isn't tried again. Custom plugins ignore it. Defaults to `false`. |
 | `uninstall_with_sunshine` | No | `true` when uninstalling Sunshine should uninstall the plugin first, such as to remove a driver its install script installed. Sunshine's uninstaller runs the uninstall script with the plugin's saved options, after the service is stopped, as `sunshine.exe --uninstall-plugins` does. Upgrading Sunshine leaves the plugin installed. Defaults to `false`. |
-| `scripts`     | No       | Any of `install`, `uninstall`, `do`, `undo`, `connect`, `disconnect`, `apply`, `status` and `session_trace`. Each must be a `.ps1` file directly inside the plugin folder. See [Applying options](#applying-options) for `apply`, [Status and notices](#status-and-notices) for `status` and [Session traces](#session-traces) for `session_trace`. |
+| `scripts`     | No       | Any of `install`, `uninstall`, `do`, `undo`, `connect`, `disconnect`, `apply`, `status`, `session_trace` and `restore_displays`. Each must be a `.ps1` file directly inside the plugin folder. See [Applying options](#applying-options) for `apply`, [Status and notices](#status-and-notices) for `status`, [Session traces](#session-traces) for `session_trace` and [Restoring displays](#restoring-displays) for `restore_displays`. |
 | `options`     | No       | Options shown in the web UI.                                                                                        |
 | `actions`     | No       | Buttons shown on the plugin's card once it is installed. Each has an `id` (like an option ID), a `script` (a `.ps1` file directly inside the plugin folder), and optionally a `label` and `description`. Action scripts always run as administrator. |
 | `panel`       | No       | A page shown on the plugin's card once it is installed: `file` (an `.html` file directly inside the plugin folder), and optionally `port` and `height`: in pixels from 100 to 2000 (default 360), or `"auto"` to grow and shrink with the page's content, which then shouldn't set its own height to fill the frame. The panel also shows on the plugin's page in Sunshine's *Configuration* unless `config_page` is `false`, for a panel only useful while setting the plugin up. |
@@ -253,6 +253,18 @@ ConvertTo-Json -InputObject $result -Depth 5 -Compress | Set-Content -LiteralPat
 ```
 
 An attached page opens sandboxed: its scripts run, but can't use the web UI's API.
+
+## Restoring displays
+A plugin that changes the displays, such as one that is `manages_display`, can have a `restore_displays` script. It
+runs when the user selects *Restore Displays* on the Troubleshooting page, which is for displays left in the wrong
+state, such as by a stream that didn't end cleanly. The script should put back whatever the plugin did to the
+displays and remove anything it created, such as a virtual display. It is often the undo script itself, which must
+already be safe to run when there's nothing to undo.
+
+Sunshine first ends any session, which runs the undo scripts. Then it runs the `restore_displays` script of every
+installed plugin that has one, active or not, in plugin order, the way the undo script runs: as the signed-in user unless
+the plugin is `elevated`, with the plugin's options and its output added to its log. Each has a minute to finish. Last,
+Sunshine clears its own saved display settings and turns on every connected display.
 
 ## Applying options
 An option that needs more than a new value at the next stream, such as a driver setting, can set `"apply": true`.
