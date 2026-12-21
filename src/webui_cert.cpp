@@ -138,21 +138,23 @@ namespace webui_cert {
     credentials_t start_certificate(const std::string &common_name, int days, std::time_t now) {
       credentials_t creds {crypto::x509_t {X509_new()}, generate_key()};
       crypto::bignum_t serial {BN_new()};
-      if (!creds.cert || !creds.pkey || !serial) {
+      // Built separately, as OpenSSL 4 only gives read access to the certificate's own name
+      util::safe_ptr<X509_NAME, X509_NAME_free> subject {X509_NAME_new()};
+      if (!creds.cert || !creds.pkey || !serial || !subject) {
         return {};
       }
 
       auto *cert = creds.cert.get();
       const auto name = common_name.substr(0, 64);
-      auto *subject = X509_get_subject_name(cert);
       if (X509_set_version(cert, 2) != 1 ||
           BN_rand(serial.get(), 159, BN_RAND_TOP_ANY, BN_RAND_BOTTOM_ANY) != 1 ||
           !BN_to_ASN1_INTEGER(serial.get(), X509_get_serialNumber(cert)) ||
           !X509_time_adj_ex(X509_getm_notBefore(cert), -1, 0, &now) ||
           !X509_time_adj_ex(X509_getm_notAfter(cert), days - 1, 0, &now) ||
           X509_set_pubkey(cert, creds.pkey.get()) != 1 ||
-          X509_NAME_add_entry_by_txt(subject, "O", MBSTRING_UTF8, reinterpret_cast<const unsigned char *>("Sunshine"), -1, -1, 0) != 1 ||
-          X509_NAME_add_entry_by_txt(subject, "CN", MBSTRING_UTF8, reinterpret_cast<const unsigned char *>(name.data()), static_cast<int>(name.size()), -1, 0) != 1) {
+          X509_NAME_add_entry_by_txt(subject.get(), "O", MBSTRING_UTF8, reinterpret_cast<const unsigned char *>("Sunshine"), -1, -1, 0) != 1 ||
+          X509_NAME_add_entry_by_txt(subject.get(), "CN", MBSTRING_UTF8, reinterpret_cast<const unsigned char *>(name.data()), static_cast<int>(name.size()), -1, 0) != 1 ||
+          X509_set_subject_name(cert, subject.get()) != 1) {
         return {};
       }
       return creds;
