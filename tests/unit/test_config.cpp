@@ -42,3 +42,34 @@ INSTANTIATE_TEST_SUITE_P(
     NvencPresetNameParam {7, "p7"sv}
   )
 );
+
+TEST(ConfigSetOption, ReplacesTheOptionAndKeepsOtherLines) {
+  const auto content = "# comment\nwebui_trust_ca = enabled\nport = 47989\n"sv;
+  EXPECT_EQ(config::set_option(content, "webui_trust_ca", "disabled"), "# comment\nwebui_trust_ca = disabled\nport = 47989\n");
+}
+
+TEST(ConfigSetOption, MatchesSpacingAndRemovesLaterCopies) {
+  const auto content = "  webui_trust_ca\t=enabled\nport = 1\nwebui_trust_ca = enabled\n"sv;
+  EXPECT_EQ(config::set_option(content, "webui_trust_ca", "disabled"), "webui_trust_ca = disabled\nport = 1\n");
+}
+
+TEST(ConfigSetOption, LeavesOptionsThatOnlyStartWithTheName) {
+  const auto content = "webui_trust_ca_extra = 1\nwebui_trust_ca\n"sv;
+  EXPECT_EQ(config::set_option(content, "webui_trust_ca", "disabled"), "webui_trust_ca_extra = 1\nwebui_trust_ca\nwebui_trust_ca = disabled\n");
+}
+
+TEST(ConfigSetOption, AddsTheOptionWhenMissing) {
+  EXPECT_EQ(config::set_option("", "webui_trust_ca", "disabled"), "webui_trust_ca = disabled\n");
+  EXPECT_EQ(config::set_option("port = 1", "webui_trust_ca", "disabled"), "port = 1\nwebui_trust_ca = disabled\n");
+  EXPECT_EQ(config::set_option("port = 1\r\n", "webui_trust_ca", "disabled"), "port = 1\r\nwebui_trust_ca = disabled\r\n");
+}
+
+TEST(ConfigSetOption, KeepsWindowsLineEndingsAndALastLineWithoutOne) {
+  EXPECT_EQ(config::set_option("port = 1\r\nwebui_trust_ca = enabled\r\n", "webui_trust_ca", "disabled"), "port = 1\r\nwebui_trust_ca = disabled\r\n");
+  EXPECT_EQ(config::set_option("webui_trust_ca = enabled", "webui_trust_ca", "disabled"), "webui_trust_ca = disabled");
+}
+
+TEST(ConfigSetOption, ParsesBackToTheNewValue) {
+  const auto content = config::set_option("webui_trust_ca = enabled\n", "webui_trust_ca", "disabled");
+  EXPECT_EQ(config::parse_config(content).at("webui_trust_ca"), "disabled");
+}

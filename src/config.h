@@ -431,6 +431,7 @@ namespace config {
     std::string webui_cert;  ///< Web UI certificate file; empty to generate one.
     std::string webui_pkey;  ///< Web UI private key file; empty to generate one.
     bool webui_basic_auth;  ///< Whether API requests may log in with HTTP Basic authentication.
+    bool webui_trust_ca;  ///< Whether to add the generated authority to this computer's trusted roots (Windows).
   };
 
   extern video_t video;
@@ -464,4 +465,17 @@ namespace config {
    * @return Parsed configuration key-value entries.
    */
   std::unordered_map<std::string, std::string> parse_config(const std::string_view &file_content);
+
+  /**
+   * @brief Set one option in configuration text, leaving the other lines as they are.
+   *
+   * The first line that sets the option is replaced and any later ones are removed. The option is added at the end
+   * when no line sets it.
+   *
+   * @param file_content Configuration file contents.
+   * @param name Option name.
+   * @param value New value.
+   * @return The new contents.
+   */
+  std::string set_option(std::string_view file_content, std::string_view name, std::string_view value);
 }  // namespace config

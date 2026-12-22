@@ -44,6 +44,7 @@
         <FeatureRef Id="ProductFeature"/>
         <ui:WixUI Id="$(var.CPACK_WIX_UI_REF)" />
         <UIRef Id="WixUI_ErrorProgressText" />
+        <UIRef Id="SunshineTrustUI" />
 
         <?include "properties.wxi"?>
         <?include "product_fragment.wxi"?>

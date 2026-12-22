@@ -905,6 +905,7 @@ namespace config {
     {},  // webui_cert
     {},  // webui_pkey
     true,  // webui_basic_auth
+    true,  // webui_trust_ca
   };
 
   /**
@@ -1057,6 +1058,41 @@ namespace config {
     }
 
     return vars;
+  }
+
+  std::string set_option(std::string_view file_content, std::string_view name, std::string_view value) {
+    const auto newline = file_content.find("\r\n") != std::string_view::npos ? "\r\n"sv : "\n"sv;
+    const auto option = std::format("{} = {}", name, value);
+    std::string result;
+    bool set = false;
+    std::size_t pos = 0;
+    while (pos < file_content.size()) {
+      const auto end = file_content.find('\n', pos);
+      const auto next = end == std::string_view::npos ? file_content.size() : end + 1;
+      const auto line = file_content.substr(pos, next - pos);
+      pos = next;
+
+      // The name, then any spaces or tabs, then the equals sign
+      const auto start = line.find_first_not_of(" \t");
+      const auto after = start == std::string_view::npos || !line.substr(start).starts_with(name) ? std::string_view::npos : line.find_first_not_of(" \t", start + name.size());
+      if (after == std::string_view::npos || line[after] != '=') {
+        result += line;
+        continue;
+      }
+      if (!set) {
+        result += option;
+        result += line.ends_with('\n') ? newline : ""sv;
+        set = true;
+      }
+    }
+    if (!set) {
+      if (!result.empty() && !result.ends_with('\n')) {
+        result += newline;
+      }
+      result += option;
+      result += newline;
+    }
+    return result;
   }
 
   /**
@@ -1748,6 +1784,7 @@ namespace config {
 
     string_restricted_f(vars, "origin_web_ui_allowed", nvhttp.origin_web_ui_allowed, {"pc"sv, "lan"sv, "wan"sv});
     bool_f(vars, "webui_basic_auth", sunshine.webui_basic_auth);
+    bool_f(vars, "webui_trust_ca", sunshine.webui_trust_ca);
 
     // Left empty unless set, so that Sunshine generates a certificate
     string_f(vars, "webui_cert", sunshine.webui_cert);

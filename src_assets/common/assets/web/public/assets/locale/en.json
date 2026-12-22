@@ -600,7 +600,9 @@
     "webui_cert": "Web UI Certificate",
     "webui_cert_desc": "A certificate of your own for the Web UI, including any intermediate certificates. Leave empty to use one Sunshine generates; see Troubleshooting to make your devices trust it.",
     "webui_pkey": "Web UI Private Key",
-    "webui_pkey_desc": "The private key for your own Web UI certificate. Leave empty to use the one Sunshine generates."
+    "webui_pkey_desc": "The private key for your own Web UI certificate. Leave empty to use the one Sunshine generates.",
+    "webui_trust_ca": "Trust the Web UI on This PC",
+    "webui_trust_ca_desc": "Add the certificate authority Sunshine generates to this PC's trusted certificates, so its browsers open the Web UI without a security warning. Other devices still need to install it from Troubleshooting."
   },
   "connection": {
     "elapsed": "({seconds} s)",
@@ -927,6 +929,9 @@
     "cert_linux": "Linux: add the file to the system's trusted certificates, and to Firefox under Settings, Certificates if you use it.",
     "cert_open": "On another device, download it from:",
     "cert_title": "Trust This Host",
+    "cert_trust_failed": "Couldn't add it to this PC's trusted certificates. Sunshine needs to run as a service or as administrator.",
+    "cert_trust_here": "Trust it on this PC",
+    "cert_trust_here_desc": "Browsers on this PC open the Web UI without a warning. Other devices still need it installed as below.",
     "cert_urls": "Then open the Web UI at one of these addresses:",
     "cert_windows": "Windows: open the file, choose Install Certificate, then Local Machine, and place it in \"Trusted Root Certification Authorities\".",
     "end_session": "End Current Session",

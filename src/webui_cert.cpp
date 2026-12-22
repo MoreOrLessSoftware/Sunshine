@@ -6,10 +6,12 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstdint>
 #include <format>
 #include <mutex>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 // lib includes
 #include <boost/asio/io_context.hpp>
@@ -27,6 +29,11 @@
 #include "logging.h"
 #include "platform/common.h"
 #include "webui_cert.h"
+
+#ifdef _WIN32
+  #include "platform/windows/cert_store.h"
+  #include "platform/windows/utf_utils.h"
+#endif
 
 using namespace std::literals;
 
@@ -461,4 +468,107 @@ namespace webui_cert {
     }
     return text;
   }
+
+  namespace {
+    /**
+     * @brief The store `trust()` uses, with the lock that guards it.
+     */
+    struct shared_trust_store_t {
+      std::mutex mutex;  ///< Guards `store`.
+      trust_store_t store;  ///< The store.
+    };
+
+    /**
+     * @brief Get the store `trust()` uses.
+     *
+     * @return The store and its lock.
+     */
+    shared_trust_store_t &shared_trust_store() {
+      static shared_trust_store_t store;
+      return store;
+    }
+
+#ifdef _WIN32
+    /**
+     * @brief Get a copy of the store `trust()` uses.
+     *
+     * @return The store.
+     */
+    trust_store_t current_trust_store() {
+      auto &shared = shared_trust_store();
+      std::scoped_lock lock(shared.mutex);
+      return shared.store;
+    }
+
+    /**
+     * @brief Get the store in the form the platform code takes.
+     *
+     * @return The store.
+     */
+    platf::cert_store::store_t platform_store() {
+      const auto store = current_trust_store();
+      return {store.machine, utf_utils::from_utf8(store.name)};
+    }
+
+    /**
+     * @brief Get the DER encoding of a certificate.
+     *
+     * @param cert_pem Certificate PEM.
+     * @return The encoding, or empty when the PEM is not a certificate.
+     */
+    std::vector<std::uint8_t> der(std::string_view cert_pem) {
+      auto cert = crypto::x509(cert_pem);
+      const int size = cert ? i2d_X509(cert.get(), nullptr) : 0;
+      if (size <= 0) {
+        return {};
+      }
+      std::vector<std::uint8_t> bytes(size);
+      auto *out = bytes.data();
+      i2d_X509(cert.get(), &out);
+      return bytes;
+    }
+#endif
+  }  // namespace
+
+  void set_trust_store(trust_store_t store) {
+    auto &shared = shared_trust_store();
+    std::scoped_lock lock(shared.mutex);
+    shared.store = std::move(store);
+  }
+
+#ifdef _WIN32
+  bool trust_supported() {
+    return true;
+  }
+
+  bool trust(std::string_view ca_pem) {
+    const auto bytes = der(ca_pem);
+    return !bytes.empty() && platf::cert_store::add_marked(platform_store(), bytes, utf_utils::from_utf8(std::string {TRUST_MARKER}));
+  }
+
+  bool untrust() {
+    return platf::cert_store::remove_marked(platform_store(), utf_utils::from_utf8(std::string {TRUST_MARKER}));
+  }
+
+  bool trusted(std::string_view ca_pem) {
+    const auto bytes = der(ca_pem);
+    return !bytes.empty() && platf::cert_store::contains(platform_store(), bytes);
+  }
+#else
+  bool trust_supported() {
+    return false;
+  }
+
+  bool trust(std::string_view) {
+    return false;
+  }
+
+  bool untrust() {
+    return true;
+  }
+
+  bool trusted(std::string_view) {
+    return false;
+  }
+#endif
 }  // namespace webui_cert

@@ -201,6 +201,13 @@ namespace confighttp {
    */
   void getCaCertificate(const resp_https_t &response, const req_https_t &request);
   void getCertificate(const resp_https_t &response, const req_https_t &request);
+  void setCertificateTrust(const resp_https_t &response, const req_https_t &request);
+
+  /**
+   * @brief Add the generated certificate authority to this computer's trusted roots, or take it out, as
+   * `webui_trust_ca` says. It is taken out when the Web UI uses a certificate of the user's own.
+   */
+  void sync_certificate_trust();
 
   /**
    * @brief Log in with `{"username", "password", "remember"}` and set the session cookie.

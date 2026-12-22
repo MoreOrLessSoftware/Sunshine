@@ -44,6 +44,9 @@ curl -u user:pass -H "X-CSRF-Token: your_token_here" \
 ## GET /api/certificate
 @copydoc confighttp::getCertificate()
 
+## POST /api/certificate/trust
+@copydoc confighttp::setCertificateTrust()
+
 ## POST /api/login
 @copydoc confighttp::login()
 

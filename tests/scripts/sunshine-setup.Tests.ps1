@@ -304,3 +304,95 @@ Describe "Invoke-PluginUninstall" {
         Should -Invoke -CommandName Invoke-SunshineIfExist -Times 0 -Exactly -Scope It
     }
 }
+
+Describe "Set-SunshineConfigOption" {
+    It "creates the configuration file with the option" {
+        Set-SunshineConfigOption -Root $TestDrive -Name "webui_trust_ca" -Value "disabled"
+
+        Get-Content -LiteralPath (Join-Path $TestDrive "config\sunshine.conf") | Should -Be "webui_trust_ca = disabled"
+    }
+
+    It "replaces the option, keeps other lines and removes later copies" {
+        $configPath = Join-Path $TestDrive "config\sunshine.conf"
+        New-Item -ItemType Directory -Path (Split-Path $configPath) -Force | Out-Null
+        Set-Content -LiteralPath $configPath -Value @(
+            "# comment",
+            "  webui_trust_ca = enabled",
+            "webui_trust_ca_extra = 1",
+            "webui_trust_ca=enabled"
+        )
+
+        Set-SunshineConfigOption -Root $TestDrive -Name "webui_trust_ca" -Value "disabled"
+
+        Get-Content -LiteralPath $configPath | Should -Be @(
+            "# comment",
+            "webui_trust_ca = disabled",
+            "webui_trust_ca_extra = 1"
+        )
+    }
+
+    It "writes UTF-8 without a byte order mark" {
+        $configPath = Join-Path $TestDrive "config\sunshine.conf"
+        New-Item -ItemType Directory -Path (Split-Path $configPath) -Force | Out-Null
+        [System.IO.File]::WriteAllText($configPath, "name = Caf$([char]0xE9)`r`n", [System.Text.UTF8Encoding]::new($false))
+
+        Set-SunshineConfigOption -Root $TestDrive -Name "webui_trust_ca" -Value "disabled"
+
+        $bytes = [System.IO.File]::ReadAllBytes($configPath)
+        $bytes[0] | Should -Be ([byte][char]"n")
+        [System.IO.File]::ReadAllLines($configPath) | Should -Be @("name = Caf$([char]0xE9)", "webui_trust_ca = disabled")
+    }
+}
+
+Describe "Remove-WebUiTrust" {
+    BeforeAll {
+        $storeName = "SunshineSetupTest"
+
+        function New-TestCertificate {
+            param(
+                [string]$FriendlyName
+            )
+
+            $key = [System.Security.Cryptography.ECDsa]::Create()
+            $request = [System.Security.Cryptography.X509Certificates.CertificateRequest]::new(
+                "CN=Sunshine Setup Test",
+                $key,
+                [System.Security.Cryptography.HashAlgorithmName]::SHA256)
+            $selfSigned = $request.CreateSelfSigned([DateTimeOffset]::Now, [DateTimeOffset]::Now.AddDays(1))
+            $certificate = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
+                $selfSigned.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Cert))
+            $certificate.FriendlyName = $FriendlyName
+            return $certificate
+        }
+
+        function Get-TestStoreFriendlyName {
+            $store = [System.Security.Cryptography.X509Certificates.X509Store]::new($storeName, "CurrentUser")
+            try {
+                $store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadOnly)
+                return @($store.Certificates | ForEach-Object { $_.FriendlyName })
+            } finally {
+                $store.Close()
+            }
+        }
+    }
+
+    AfterEach {
+        Remove-Item -LiteralPath "HKCU:\Software\Microsoft\SystemCertificates\$storeName" -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    It "removes only the certificates Sunshine added" {
+        $store = [System.Security.Cryptography.X509Certificates.X509Store]::new($storeName, "CurrentUser")
+        $store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
+        $store.Add((New-TestCertificate -FriendlyName $WebUiTrustMarker))
+        $store.Add((New-TestCertificate -FriendlyName "Added by the user"))
+        $store.Close()
+
+        Remove-WebUiTrust -StoreName $storeName -StoreLocation "CurrentUser" | Should -Be 1
+
+        Get-TestStoreFriendlyName | Should -Be @("Added by the user")
+    }
+
+    It "removes nothing from a store without Sunshine's certificate" {
+        Remove-WebUiTrust -StoreName $storeName -StoreLocation "CurrentUser" | Should -Be 0
+    }
+}

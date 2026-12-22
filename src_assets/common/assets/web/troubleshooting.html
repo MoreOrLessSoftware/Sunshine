@@ -80,6 +80,18 @@
         <p v-if="!certificate.generated" class="mb-0">{{ $t('troubleshooting.cert_custom') }}</p>
         <template v-else>
           <p>{{ $t('troubleshooting.cert_desc') }}</p>
+          <div class="mb-3" v-if="certificate.trust_supported">
+            <div class="form-check form-switch">
+              <input class="form-check-input" type="checkbox" role="switch" id="cert_trust_here"
+                     :checked="certificate.trust_enabled" :disabled="trustSaving" @change="setTrust($event.target.checked)" />
+              <label class="form-check-label" for="cert_trust_here">{{ $t('troubleshooting.cert_trust_here') }}</label>
+            </div>
+            <div class="form-text">{{ $t('troubleshooting.cert_trust_here_desc') }}</div>
+            <div class="alert alert-warning mt-2 mb-0" v-if="certificate.trust_enabled && !certificate.trusted_here">
+              <alert-circle :size="18" class="icon"></alert-circle>
+              {{ $t('troubleshooting.cert_trust_failed') }}
+            </div>
+          </div>
           <a class="btn btn-primary" href="./ca.crt" download="sunshine-ca.crt">
             <download :size="18" class="icon"></download>
             {{ $t('troubleshooting.cert_download') }}
@@ -362,6 +374,7 @@
           portalResetStatus: null,
           restartPressed: false,
           certificate: null,
+          trustSaving: false,
           platform: "",
           currentLogIndex: -1,
           logLines: [],
@@ -530,6 +543,25 @@
               this.traces = r.traces || [];
               // Forget selections whose traces are gone, such as ones the newest sessions pushed out
               this.selectedTraces = this.selectedTraces.filter((name) => this.traces.some((trace) => trace.name === name));
+            });
+        },
+        setTrust(trust) {
+          this.trustSaving = true;
+          apiFetch("./api/certificate/trust", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json"
+            },
+            body: JSON.stringify({trust}),
+          })
+            .then((r) => r.ok ? r.json() : null)
+            .then((r) => {
+              if (r) {
+                this.certificate = r;
+              }
+            })
+            .finally(() => {
+              this.trustSaving = false;
             });
         },
         rerunPlugins(trace) {

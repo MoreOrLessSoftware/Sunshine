@@ -2260,6 +2260,35 @@ supported on the current platform.
     </tr>
 </table>
 
+### webui_trust_ca
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Add the certificate authority Sunshine generates to this computer's trusted root certificates, so browsers
+            on the host open the web UI without a warning. Sunshine keeps it up to date when it makes a new authority,
+            and takes it out when this is disabled, when [webui_cert](#webui_cert) is set or when Sunshine is
+            uninstalled. Other devices still need to install the authority themselves.
+            <br><br>
+            The authority can only vouch for this host's names and private network addresses.
+            @note{This option applies only to Windows, and needs Sunshine to run as a service or as administrator.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            enabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            webui_trust_ca = disabled
+            @endcode</td>
+    </tr>
+</table>
+
 ### file_state
 
 <table>

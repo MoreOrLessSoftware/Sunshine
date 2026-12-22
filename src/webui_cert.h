@@ -141,4 +141,57 @@ namespace webui_cert {
    * @return Colon-separated upper-case hex, or an empty string when the PEM is not a certificate.
    */
   std::string fingerprint(std::string_view cert_pem);
+
+  /**
+   * @brief Friendly name of the authority Sunshine adds to this computer's trusted roots, which marks it as Sunshine's.
+   */
+  constexpr std::string_view TRUST_MARKER = "Sunshine Web UI CA (added by Sunshine)";
+
+  /**
+   * @brief Where `trust()` adds the authority.
+   */
+  struct trust_store_t {
+    bool machine = true;  ///< The computer's store, rather than the current user's.
+    std::string name = "Root";  ///< Store name; `Root` holds the trusted root certification authorities.
+  };
+
+  /**
+   * @brief Change where `trust()` adds the authority, such as to a store of its own for tests.
+   *
+   * @param store The store.
+   */
+  void set_trust_store(trust_store_t store);
+
+  /**
+   * @brief Tell whether this platform can add the authority to the computer's trusted roots.
+   *
+   * @return True on Windows.
+   */
+  bool trust_supported();
+
+  /**
+   * @brief Add an authority to this computer's trusted roots, so its browsers trust the Web UI, and remove any other
+   * authority Sunshine added. Needs administrator rights, which the Sunshine service has.
+   *
+   * @param ca_pem Authority certificate PEM.
+   * @return True when the authority is trusted afterwards.
+   */
+  bool trust(std::string_view ca_pem);
+
+  /**
+   * @brief Remove every authority Sunshine added to this computer's trusted roots.
+   *
+   * An authority the user added themselves is left in place.
+   *
+   * @return True when none is left.
+   */
+  bool untrust();
+
+  /**
+   * @brief Tell whether this computer trusts an authority, whoever added it.
+   *
+   * @param ca_pem Authority certificate PEM.
+   * @return True when it is in the computer's trusted roots.
+   */
+  bool trusted(std::string_view ca_pem);
 }  // namespace webui_cert

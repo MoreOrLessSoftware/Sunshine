@@ -55,7 +55,7 @@ Buttons that Sunshine adds to a Moonlight client's in-stream overlay menu. Each 
 - The Sunshine version in the page header, and the active encoder and NVENC unit count in the configuration.
 - A layout that works on phones: the navbar stays on one line, with links that don't fit in an overflow menu.
 - A login page instead of the browser's password prompt, with an option to stay logged in for 30 days.
-- No more security warnings: install this host's certificate on a device once, from the Troubleshooting page, and its browsers trust the web UI at any of the host's local addresses. Sunshine renews the certificate by itself.
+- No more security warnings: the host PC trusts the web UI's certificate automatically, and other devices install it once from the Troubleshooting page. Their browsers then trust the web UI at any of the host's local addresses, and Sunshine renews the certificate by itself.
 
 ### Latency and Frame Pacing
 

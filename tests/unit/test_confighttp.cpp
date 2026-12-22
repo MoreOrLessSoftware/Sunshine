@@ -37,6 +37,7 @@
 #include <src/confighttp.h>
 #include <src/crypto.h>
 #include <src/display_version.h>
+#include <src/file_handler.h>
 #include <src/httpcommon.h>
 #include <src/network.h>
 #include <src/nvenc/nvenc_engines.h>
@@ -46,6 +47,10 @@
 #include <src/video.h>
 #include <src/webui_auth.h>
 #include <src/webui_cert.h>
+
+#ifdef _WIN32
+  #include <src/platform/windows/cert_store.h>
+#endif
 
 using namespace std::literals;
 
@@ -117,6 +122,8 @@ protected:
   std::string saved_salt;
   std::string saved_credentials_file;
   bool saved_webui_basic_auth = true;
+  bool saved_webui_trust_ca = true;
+  std::string saved_config_file;
   std::string saved_locale;
   std::vector<std::string> saved_csrf_allowed_origins;
   std::filesystem::path test_web_dir;
@@ -144,6 +151,11 @@ protected:
     saved_credentials_file = config::sunshine.credentials_file;
     saved_webui_basic_auth = config::sunshine.webui_basic_auth;
     config::sunshine.webui_basic_auth = true;
+
+    // Trusting the certificate authority must not touch the computer's trusted roots
+    saved_webui_trust_ca = config::sunshine.webui_trust_ca;
+    config::sunshine.webui_trust_ca = true;
+    webui_cert::set_trust_store({false, "SunshineTestTrust"});
     webui_auth::sessions().open({});
     webui_auth::login_limiter().clear();
     webui_auth::clear_credential_cache();
@@ -163,6 +175,8 @@ protected:
     test_web_dir = std::filesystem::temp_directory_path() / "sunshine_test_confighttp";  // NOSONAR(cpp:S5443): safe for tests
     std::filesystem::create_directories(test_web_dir / "web");
     config::sunshine.credentials_file = (test_web_dir / "credentials.json").string();
+    saved_config_file = config::sunshine.config_file;
+    config::sunshine.config_file = (test_web_dir / "sunshine.conf").string();
     confighttp::set_portal_token_path_provider_for_testing([this]() {
       return test_web_dir / "portal_token";
     });
@@ -339,6 +353,7 @@ protected:
 
     server->resource["^/ca-test$"]["GET"] = confighttp::getCaCertificate;
     server->resource["^/certificate-test$"]["GET"] = confighttp::getCertificate;
+    server->resource["^/certificate-trust-test$"]["POST"] = confighttp::setCertificateTrust;
     server->resource["^/login-page-test$"]["GET"] = confighttp::getLoginPage;
     server->resource["^/login-test$"]["POST"] = confighttp::login;
     server->resource["^/logout-test$"]["POST"] = confighttp::logout;
@@ -414,6 +429,13 @@ protected:
     config::sunshine.salt = saved_salt;
     config::sunshine.credentials_file = saved_credentials_file;
     config::sunshine.webui_basic_auth = saved_webui_basic_auth;
+    config::sunshine.webui_trust_ca = saved_webui_trust_ca;
+    config::sunshine.config_file = saved_config_file;
+    webui_cert::set_status({});
+#ifdef _WIN32
+    platf::cert_store::delete_store({false, L"SunshineTestTrust"});
+#endif
+    webui_cert::set_trust_store({});
     webui_auth::sessions().open({});
     webui_auth::login_limiter().clear();
     webui_auth::clear_credential_cache();
@@ -532,7 +554,8 @@ INSTANTIATE_TEST_SUITE_P(
     endpoint_request_t {"PluginGuide", "GET", "/plugins-guide-test", ""},
     endpoint_request_t {"PluginPanel", "GET", "/plugins-panel-test?id=p", ""},
     endpoint_request_t {"PluginProxy", "GET", "/plugins-proxy-test?id=p&path=/_input", ""},
-    endpoint_request_t {"PluginRescan", "POST", "/plugins-rescan-test", ""}
+    endpoint_request_t {"PluginRescan", "POST", "/plugins-rescan-test", ""},
+    endpoint_request_t {"CertificateTrust", "POST", "/certificate-trust-test", "{\"trust\":true}"}
   ),
   endpoint_request_name
 );
@@ -556,7 +579,8 @@ INSTANTIATE_TEST_SUITE_P(
     endpoint_request_t {"CloseApp", "POST", "/close-app-test", ""},
     endpoint_request_t {"RestoreDisplays", "POST", "/restore-displays-test", ""},
     endpoint_request_t {"PortalTokenReset", "POST", "/portal-token-reset-test", ""},
-    endpoint_request_t {"PluginRescan", "POST", "/plugins-rescan-test", ""}
+    endpoint_request_t {"PluginRescan", "POST", "/plugins-rescan-test", ""},
+    endpoint_request_t {"CertificateTrust", "POST", "/certificate-trust-test", "{\"trust\":true}"}
   ),
   endpoint_request_name
 );
@@ -1010,6 +1034,50 @@ TEST_F(LoginConfigHttpTest, ReportsGeneratedCertificate) {
   EXPECT_EQ(body.at("ca_fingerprint"), webui_cert::fingerprint(TEST_PUBLIC_CERT));
   EXPECT_TRUE(body.at("download_url").get<std::string>().starts_with("http://pc.local:"));
   EXPECT_EQ(body.at("urls").size(), 3);
+}
+
+TEST_F(LoginConfigHttpTest, CertificateTrustIsSavedAndApplied) {
+  const SimpleWeb::CaseInsensitiveMultimap headers {{"Authorization", create_auth_header("testuser", "testpass")}};
+  const auto conf = test_web_dir / "sunshine.conf";
+  file_handler::write_file(conf.string().c_str(), "port = 47989\n");
+  webui_cert::set_status({TEST_PUBLIC_CERT, webui_cert::make_identity("pc", {})});
+
+  auto response = post("/certificate-trust-test", {{"trust", false}}, headers);
+  ASSERT_EQ(response->status_code, "200 OK");
+  auto body = nlohmann::json::parse(response->content.string());
+  EXPECT_FALSE(config::sunshine.webui_trust_ca);
+  EXPECT_FALSE(body.at("trust_enabled").get<bool>());
+  EXPECT_FALSE(body.at("trusted_here").get<bool>());
+  EXPECT_EQ(body.at("trust_supported").get<bool>(), webui_cert::trust_supported());
+  EXPECT_EQ(file_handler::read_file(conf.string().c_str()), "port = 47989\nwebui_trust_ca = disabled\n");
+
+  response = post("/certificate-trust-test", {{"trust", true}}, headers);
+  ASSERT_EQ(response->status_code, "200 OK");
+  body = nlohmann::json::parse(response->content.string());
+  EXPECT_TRUE(config::sunshine.webui_trust_ca);
+  EXPECT_TRUE(body.at("trust_enabled").get<bool>());
+  EXPECT_EQ(body.at("trusted_here").get<bool>(), webui_cert::trust_supported());
+  EXPECT_EQ(webui_cert::trusted(TEST_PUBLIC_CERT), webui_cert::trust_supported());
+  EXPECT_EQ(file_handler::read_file(conf.string().c_str()), "port = 47989\nwebui_trust_ca = enabled\n");
+
+  // A certificate of the user's own takes Sunshine's authority out of the trusted roots
+  webui_cert::set_status({});
+  body = nlohmann::json::parse(post("/certificate-trust-test", {{"trust", true}}, headers)->content.string());
+  EXPECT_FALSE(body.at("generated").get<bool>());
+  EXPECT_FALSE(body.at("trusted_here").get<bool>());
+  EXPECT_FALSE(webui_cert::trusted(TEST_PUBLIC_CERT));
+}
+
+TEST_F(LoginConfigHttpTest, CertificateTrustRejectsBadRequests) {
+  const SimpleWeb::CaseInsensitiveMultimap headers {{"Authorization", create_auth_header("testuser", "testpass")}};
+  EXPECT_EQ(post("/certificate-trust-test", {{"trust", "yes"}}, headers)->status_code, "400 Bad Request");
+  EXPECT_EQ(post("/certificate-trust-test", nlohmann::json::object(), headers)->status_code, "400 Bad Request");
+  EXPECT_EQ(client->request("POST", "/certificate-trust-test", "{\"trust\":true}", headers)->status_code, "400 Bad Request");
+
+  // The configuration can't be written
+  config::sunshine.config_file = test_web_dir.string();
+  EXPECT_EQ(post("/certificate-trust-test", {{"trust", false}}, headers)->status_code, "400 Bad Request");
+  EXPECT_TRUE(config::sunshine.webui_trust_ca);
 }
 
 TEST_F(LoginConfigHttpTest, FirstSetupLogsIn) {

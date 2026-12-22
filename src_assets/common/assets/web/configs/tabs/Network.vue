@@ -145,6 +145,15 @@ const effectivePort = computed(() => +config.value?.port ?? defaultMoonlightPort
               default="true"
     ></Checkbox>
 
+    <!-- Trust the generated certificate authority on this computer -->
+    <Checkbox v-if="platform === 'windows'"
+              class="mb-3"
+              id="webui_trust_ca"
+              locale-prefix="config"
+              v-model="config.webui_trust_ca"
+              default="true"
+    ></Checkbox>
+
     <!-- External IP -->
     <div class="mb-3">
       <label for="external_ip" class="form-label">{{ $t('config.external_ip') }}</label>

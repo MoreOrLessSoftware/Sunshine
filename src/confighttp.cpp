@@ -3666,6 +3666,54 @@ namespace confighttp {
     response->write(pem, {{"Content-Type", "application/x-x509-ca-cert"}});
   }
 
+  void sync_certificate_trust() {
+    if (!webui_cert::trust_supported()) {
+      return;
+    }
+    const auto ca_pem = webui_cert::status().ca_pem;
+    if (!config::sunshine.webui_trust_ca || ca_pem.empty()) {
+      if (!webui_cert::untrust()) {
+        BOOST_LOG(warning) << "Web UI: couldn't remove Sunshine's certificate authority from this computer's trusted certificates"sv;
+      }
+      return;
+    }
+    const bool was_trusted = webui_cert::trusted(ca_pem);
+    if (!webui_cert::trust(ca_pem)) {
+      BOOST_LOG(warning) << "Web UI: couldn't add the certificate authority to this computer's trusted certificates, which needs Sunshine to run as a service or as administrator"sv;
+    } else if (!was_trusted) {
+      BOOST_LOG(info) << "Web UI: added the certificate authority to this computer's trusted certificates"sv;
+    }
+  }
+
+  namespace {
+    /**
+     * @brief Describe the Web UI's certificate and how devices can come to trust it.
+     *
+     * @return The description, as `GET /api/certificate` returns it.
+     */
+    nlohmann::json describe_certificate() {
+      const auto status = webui_cert::status();
+      nlohmann::json output_tree;
+      output_tree["status"] = true;
+      output_tree["generated"] = !status.ca_pem.empty();
+      output_tree["trust_supported"] = webui_cert::trust_supported();
+      output_tree["trust_enabled"] = config::sunshine.webui_trust_ca;
+      output_tree["trusted_here"] = !status.ca_pem.empty() && webui_cert::trusted(status.ca_pem);
+      if (!status.ca_pem.empty()) {
+        // Show addresses other devices can use
+        auto identity = status.identity;
+        std::erase(identity.dns, "localhost");
+        std::erase(identity.addresses, "127.0.0.1");
+        std::erase(identity.addresses, "::1");
+        output_tree["ca_fingerprint"] = webui_cert::fingerprint(status.ca_pem);
+        output_tree["urls"] = webui_cert::origins(identity, net::map_port(PORT_HTTPS));
+        const auto host = identity.dns.empty() ? "localhost"s : identity.dns.back();
+        output_tree["download_url"] = std::format("http://{}:{}/ca.crt", host, net::map_port(nvhttp::PORT_HTTP));
+      }
+      return output_tree;
+    }
+  }  // namespace
+
   /**
    * @brief Describe the Web UI's certificate and how devices can come to trust it.
    * @param response The HTTP response object.
@@ -3678,23 +3726,46 @@ namespace confighttp {
       return;
     }
     print_req(request);
+    send_response(response, describe_certificate());
+  }
 
-    const auto status = webui_cert::status();
-    nlohmann::json output_tree;
-    output_tree["status"] = true;
-    output_tree["generated"] = !status.ca_pem.empty();
-    if (!status.ca_pem.empty()) {
-      // Show addresses other devices can use
-      auto identity = status.identity;
-      std::erase(identity.dns, "localhost");
-      std::erase(identity.addresses, "127.0.0.1");
-      std::erase(identity.addresses, "::1");
-      output_tree["ca_fingerprint"] = webui_cert::fingerprint(status.ca_pem);
-      output_tree["urls"] = webui_cert::origins(identity, net::map_port(PORT_HTTPS));
-      const auto host = identity.dns.empty() ? "localhost"s : identity.dns.back();
-      output_tree["download_url"] = std::format("http://{}:{}/ca.crt", host, net::map_port(nvhttp::PORT_HTTP));
+  /**
+   * @brief Choose whether this computer trusts the generated certificate authority, and save the choice as
+   * `webui_trust_ca`. Takes effect right away.
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   * The body for the POST request should be JSON serialized in the following format:
+   * @code{.json}
+   * {
+   *   "trust": true
+   * }
+   * @endcode
+   * The response is the same as `GET /api/certificate`'s.
+   *
+   * @api_examples{/api/certificate/trust| POST| {"trust":true}}
+   */
+  void setCertificateTrust(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request) || !validate_csrf_token(response, request, get_client_id(request)) || !check_content_type(response, request, "application/json")) {
+      return;
     }
-    send_response(response, output_tree);
+    print_req(request);
+
+    bool trust = false;
+    try {
+      trust = nlohmann::json::parse(request->content.string()).at("trust").get<bool>();
+    } catch (const std::exception &e) {
+      bad_request(response, request, e.what());
+      return;
+    }
+
+    const auto content = file_handler::read_file(config::sunshine.config_file.c_str());
+    if (file_handler::write_file(config::sunshine.config_file.c_str(), config::set_option(content, "webui_trust_ca", trust ? "enabled" : "disabled")) != 0) {
+      bad_request(response, request, "Couldn't save the configuration");
+      return;
+    }
+    config::sunshine.webui_trust_ca = trust;
+    sync_certificate_trust();
+    send_response(response, describe_certificate());
   }
 
   namespace {
@@ -3764,6 +3835,7 @@ namespace confighttp {
       cert = managed ? generated.cert.string() : config::nvhttp.cert;
       pkey = managed ? generated.pkey.string() : config::nvhttp.pkey;
     }
+    sync_certificate_trust();
 
     webui_server_t server {cert, pkey};
 
@@ -3779,6 +3851,9 @@ namespace confighttp {
           const auto result = refresh_certificate(generated);
           if (result == webui_cert::result_e::issued || result == webui_cert::result_e::new_authority) {
             server.reload(cert, pkey);
+          }
+          if (result == webui_cert::result_e::new_authority) {
+            sync_certificate_trust();
           }
         } catch (const std::exception &e) {
           BOOST_LOG(warning) << "Web UI: couldn't refresh the certificate: "sv << e.what();
@@ -3845,6 +3920,7 @@ namespace confighttp {
     server.resource["^/api/health$"]["GET"] = getHealth;
     server.resource["^/ca\\.crt$"]["GET"] = getCaCertificate;
     server.resource["^/api/certificate$"]["GET"] = getCertificate;
+    server.resource["^/api/certificate/trust$"]["POST"] = setCertificateTrust;
     server.resource["^/api/login$"]["POST"] = login;
     server.resource["^/api/logout$"]["POST"] = logout;
     server.resource["^/api/covers/([0-9]+)$"]["GET"] = getCover;

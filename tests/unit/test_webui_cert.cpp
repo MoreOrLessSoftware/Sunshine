@@ -7,11 +7,21 @@
 
 // standard includes
 #include <algorithm>
+#include <cstdint>
 #include <filesystem>
+#include <vector>
+
+// lib includes
+#include <openssl/x509.h>
 
 // local includes
+#include <src/crypto.h>
 #include <src/file_handler.h>
 #include <src/webui_cert.h>
+
+#ifdef _WIN32
+  #include <src/platform/windows/cert_store.h>
+#endif
 
 using webui_cert::result_e;
 
@@ -122,3 +132,93 @@ TEST_F(WebuiCertTest, StatusIsShared) {
   EXPECT_EQ(webui_cert::status().identity.dns, identity.dns);
   webui_cert::set_status({});
 }
+
+#ifdef _WIN32
+namespace {
+  const webui_cert::trust_store_t TEST_STORE {false, "SunshineTestTrust"};  ///< A store of the current user's, so tests need no rights.
+  const platf::cert_store::store_t TEST_PLATFORM_STORE {false, L"SunshineTestTrust"};  ///< The same store.
+
+  /**
+   * @brief Fixture that trusts authorities in a store of its own, deleted afterwards.
+   */
+  class WebuiCertTrustTest: public WebuiCertTest {
+  protected:
+    void SetUp() override {
+      WebuiCertTest::SetUp();
+      platf::cert_store::delete_store(TEST_PLATFORM_STORE);
+      webui_cert::set_trust_store(TEST_STORE);
+    }
+
+    void TearDown() override {
+      webui_cert::set_trust_store({});
+      platf::cert_store::delete_store(TEST_PLATFORM_STORE);
+      WebuiCertTest::TearDown();
+    }
+
+    /**
+     * @brief Make an authority in a folder of its own.
+     */
+    std::string make_authority(const std::string &name) {
+      const auto made = webui_cert::files_in(dir / name);
+      EXPECT_EQ(webui_cert::ensure(made, identity, now), result_e::new_authority);
+      return read(made.ca_cert);
+    }
+
+    /**
+     * @brief Get the DER encoding of a certificate.
+     */
+    static std::vector<std::uint8_t> der(const std::string &pem) {
+      auto cert = crypto::x509(pem);
+      std::vector<std::uint8_t> bytes(i2d_X509(cert.get(), nullptr));
+      auto *out = bytes.data();
+      i2d_X509(cert.get(), &out);
+      return bytes;
+    }
+  };
+}  // namespace
+
+TEST_F(WebuiCertTrustTest, TrustsOneAuthorityAtATime) {
+  EXPECT_TRUE(webui_cert::trust_supported());
+  EXPECT_TRUE(webui_cert::untrust());  // the store doesn't exist yet
+
+  const auto first = make_authority("first");
+  EXPECT_FALSE(webui_cert::trusted(first));
+  EXPECT_TRUE(webui_cert::trust(first));
+  EXPECT_TRUE(webui_cert::trusted(first));
+  EXPECT_TRUE(webui_cert::trust(first));
+
+  // A new authority takes the old one's place
+  const auto second = make_authority("second");
+  EXPECT_TRUE(webui_cert::trust(second));
+  EXPECT_TRUE(webui_cert::trusted(second));
+  EXPECT_FALSE(webui_cert::trusted(first));
+
+  EXPECT_TRUE(webui_cert::untrust());
+  EXPECT_FALSE(webui_cert::trusted(second));
+}
+
+TEST_F(WebuiCertTrustTest, LeavesAnAuthorityTheUserAdded) {
+  const auto ca = make_authority("ca");
+  ASSERT_TRUE(platf::cert_store::add_marked(TEST_PLATFORM_STORE, der(ca), L"Added by the user"));
+
+  EXPECT_TRUE(webui_cert::trust(ca));
+  EXPECT_TRUE(webui_cert::untrust());
+  EXPECT_TRUE(webui_cert::trusted(ca));
+}
+
+TEST_F(WebuiCertTrustTest, RejectsJunk) {
+  EXPECT_FALSE(webui_cert::trust("junk"));
+  EXPECT_FALSE(webui_cert::trusted("junk"));
+  EXPECT_FALSE(platf::cert_store::add_marked(TEST_PLATFORM_STORE, {1, 2, 3}, L"marker"));
+  EXPECT_FALSE(platf::cert_store::contains(TEST_PLATFORM_STORE, {1, 2, 3}));
+  EXPECT_TRUE(platf::cert_store::delete_store(TEST_PLATFORM_STORE));
+  EXPECT_FALSE(platf::cert_store::contains(TEST_PLATFORM_STORE, der(make_authority("ca"))));
+}
+#else
+TEST_F(WebuiCertTest, TrustIsNotSupported) {
+  EXPECT_FALSE(webui_cert::trust_supported());
+  EXPECT_FALSE(webui_cert::trust("pem"));
+  EXPECT_TRUE(webui_cert::untrust());
+  EXPECT_FALSE(webui_cert::trusted("pem"));
+}
+#endif

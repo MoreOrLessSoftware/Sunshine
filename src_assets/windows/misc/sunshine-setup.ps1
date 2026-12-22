@@ -15,7 +15,11 @@ param(
 
     # With uninstall: the installer is removing this version to install another, so plugins stay installed
     [Parameter(Mandatory=$false)]
-    [switch]$Upgrade
+    [switch]$Upgrade,
+
+    # With install: don't add the web UI's certificate authority to this computer's trusted certificates
+    [Parameter(Mandatory=$false)]
+    [switch]$NoTrustWebUiCa
 )
 
 # Set preference variables for output streams
@@ -247,6 +251,9 @@ if (-not $isAdmin) {
     if ($Silent) {
         $arguments += " -Silent"
     }
+    if ($NoTrustWebUiCa) {
+        $arguments += " -NoTrustWebUiCa"
+    }
 
     try {
         # Relaunch the script with elevation
@@ -287,7 +294,7 @@ if ($Action -eq "install") {
         -Color "Yellow"
     Write-Information ""
 
-    $totalSteps = 7
+    $totalSteps = 8
     $currentStep = 0
 
     # Reset permissions on the install directory
@@ -383,6 +390,23 @@ if ($Action -eq "install") {
         -Description "Migrating configuration files" `
         -Emoji "⚙️"
     Write-Information ""
+    # 2b. Leave the web UI's certificate authority untrusted when the installer was told to. Sunshine adds it to the
+    #     computer's trusted certificates itself when it starts, unless webui_trust_ca is disabled.
+    $currentStep++
+    Write-Progress `
+        -Activity "Installing Sunshine" `
+        -Status "Configuring the web UI certificate" `
+        -PercentComplete (($currentStep / $totalSteps) * 100)
+    if ($NoTrustWebUiCa) {
+        Write-LogMessage -Message "🔒 Not trusting the web UI certificate on this PC" -Level "Step"
+        try {
+            Set-SunshineConfigOption -Root $RootDir -Name "webui_trust_ca" -Value "disabled"
+            Write-LogMessage -Message "  ✓ Done" -Level "Success"
+        } catch {
+            Write-LogMessage -Message "  ⚠ Failed to save the setting: $($_.Exception.Message)" -Level "Warning"
+        }
+        Write-Information ""
+    }
 
     # 3. Add firewall rules
     $currentStep++
@@ -450,7 +474,7 @@ if ($Action -eq "install") {
         -Color "Yellow"
     Write-Information ""
 
-    $totalSteps = 5
+    $totalSteps = 6
     $currentStep = 0
 
     # 1. Delete firewall rules
@@ -488,6 +512,22 @@ if ($Action -eq "install") {
         -PercentComplete (($currentStep / $totalSteps) * 100)
     Invoke-PluginUninstall -Upgrade:$Upgrade
     Write-Information ""
+    # 3b. Remove the web UI's certificate authority from the computer's trusted certificates, unless upgrading
+    $currentStep++
+    Write-Progress `
+        -Activity "Uninstalling Sunshine" `
+        -Status "Removing the web UI certificate" `
+        -PercentComplete (($currentStep / $totalSteps) * 100)
+    if (-not $Upgrade) {
+        Write-LogMessage -Message "🔒 Removing the web UI certificate from this PC's trusted certificates" -Level "Step"
+        try {
+            $removed = Remove-WebUiTrust
+            Write-LogMessage -Message "  ✓ Removed $removed" -Level "Success"
+        } catch {
+            Write-LogMessage -Message "  ⚠ Failed: $($_.Exception.Message)" -Level "Warning"
+        }
+        Write-Information ""
+    }
 
     # 4. Restore NVIDIA preferences
     $currentStep++

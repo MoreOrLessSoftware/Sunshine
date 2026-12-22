@@ -274,6 +274,99 @@ function Invoke-PluginUninstall {
         -Emoji "🧩"
 }
 
+# Friendly name of the web UI's certificate authority that Sunshine adds to the computer's trusted roots.
+$WebUiTrustMarker = "Sunshine Web UI CA (added by Sunshine)"
+
+# Set an option in Sunshine's configuration file.
+function Set-SunshineConfigOption {
+    <#
+    .SYNOPSIS
+    Sets one option in config\sunshine.conf under the install folder, leaving the other lines as they are.
+
+    .DESCRIPTION
+    Replaces the first line that sets the option and removes any later ones, or adds the option at the end. Creates
+    the file when it doesn't exist.
+
+    .PARAMETER Root
+    The Sunshine install folder.
+
+    .PARAMETER Name
+    The option name, such as webui_trust_ca.
+
+    .PARAMETER Value
+    The new value.
+    #>
+    param(
+        [string]$Root,
+        [string]$Name,
+        [string]$Value
+    )
+
+    $configDir = Join-Path $Root "config"
+    $configPath = Join-Path $configDir "sunshine.conf"
+    if (-not (Test-Path -LiteralPath $configDir)) {
+        New-Item -ItemType Directory -Path $configDir -Force | Out-Null
+    }
+    $lines = @()
+    if (Test-Path -LiteralPath $configPath) {
+        $lines = [System.IO.File]::ReadAllLines($configPath)
+    }
+
+    $pattern = "^\s*" + [regex]::Escape($Name) + "\s*="
+    $result = [System.Collections.Generic.List[string]]::new()
+    $set = $false
+    foreach ($line in $lines) {
+        if ($line -notmatch $pattern) {
+            $result.Add($line)
+        } elseif (-not $set) {
+            $result.Add("$Name = $Value")
+            $set = $true
+        }
+    }
+    if (-not $set) {
+        $result.Add("$Name = $Value")
+    }
+    # UTF-8 without a byte order mark, which Sunshine would read as part of the first option
+    [System.IO.File]::WriteAllLines($configPath, $result, [System.Text.UTF8Encoding]::new($false))
+}
+
+# Remove the web UI's certificate authority that Sunshine added to the computer's trusted roots.
+function Remove-WebUiTrust {
+    <#
+    .SYNOPSIS
+    Removes the certificate authorities Sunshine added to a certificate store for its web UI.
+
+    .DESCRIPTION
+    Removes only certificates marked with Sunshine's friendly name, so an authority the user installed themselves
+    stays.
+
+    .PARAMETER StoreName
+    The store, Root by default.
+
+    .PARAMETER StoreLocation
+    LocalMachine by default.
+
+    .OUTPUTS
+    The number of certificates removed.
+    #>
+    param(
+        [string]$StoreName = "Root",
+        [string]$StoreLocation = "LocalMachine"
+    )
+
+    $store = [System.Security.Cryptography.X509Certificates.X509Store]::new($StoreName, $StoreLocation)
+    try {
+        $store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
+        $marked = @($store.Certificates | Where-Object { $_.FriendlyName -eq $WebUiTrustMarker })
+        foreach ($certificate in $marked) {
+            $store.Remove($certificate)
+        }
+        return $marked.Count
+    } finally {
+        $store.Close()
+    }
+}
+
 # Execute sunshine.exe with arguments if it exists.
 function Invoke-SunshineIfExist {
     <#
