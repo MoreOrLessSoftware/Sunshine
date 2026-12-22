@@ -624,7 +624,21 @@ namespace safe {
 
       _queue.emplace_back(std::forward<Args>(args)...);
       _cv.notify_all();
+      if (_raise_hook) {
+        _raise_hook();
+      }
       return true;
+    }
+
+    /**
+     * @brief Set a function to call after each queued item, for a consumer that waits on something else than this queue.
+     *
+     * @param hook Function to call, or an empty function for none. It runs on the raising thread with the queue
+     *             locked, so it must be quick and must not use the queue.
+     */
+    void set_raise_hook(std::function<void()> hook) {
+      std::lock_guard lg {_lock};
+      _raise_hook = std::move(hook);
     }
 
     /**
@@ -726,6 +740,7 @@ namespace safe {
 
     std::vector<T> _queue;
     overflow_policy_e _overflow_policy;
+    std::function<void()> _raise_hook;
   };
 
   /**

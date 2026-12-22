@@ -459,8 +459,24 @@ namespace stream {
      */
     int bind(net::af_e address_family, std::uint16_t port) {
       _host = net::host_create(address_family, _addr, port);
+      _waker = net::waker_t::create();
 
       return !(bool) _host;
+    }
+
+    /**
+     * @brief Have a queue wake the control thread when something is added, so it's sent right away.
+     *
+     * @param queue Queue the control thread drains.
+     */
+    template<class T>
+    void wake_on_raise(safe::queue_t<T> &queue) const {
+      if (_waker) {
+        // The queue can outlive this server: virtual gamepads keep theirs between streams
+        queue.set_raise_hook([waker = _waker]() {
+          waker->wake();
+        });
+      }
     }
 
     // Get session associated with address.
@@ -542,6 +558,7 @@ namespace stream {
 
     ENetAddress _addr;  ///< Local ENet address used by the control channel.
     net::host_t _host;  ///< ENet host object that owns the control socket.
+    std::shared_ptr<net::waker_t> _waker;  ///< Ends the control thread's wait for packets, or nullptr if unavailable.
   };
 
   /**
@@ -889,7 +906,7 @@ namespace stream {
 
   void control_server_t::iterate(std::chrono::milliseconds timeout) {
     ENetEvent event;
-    auto res = enet_host_service(_host.get(), &event, (enet_uint32) timeout.count());
+    auto res = net::service_host(_host.get(), &event, _waker.get(), timeout);
 
     if (res > 0) {
       auto session = get_session(event.peer, event.data);
@@ -2865,6 +2882,9 @@ namespace stream {
       if (!session.broadcast_ref) {
         return -1;
       }
+
+      session.broadcast_ref->control_server.wake_on_raise(*session.control.feedback_queue);
+      session.broadcast_ref->control_server.wake_on_raise(*session.control.remote_menu_queue);
 
       session.control.expected_peer_address = addr_string;
       BOOST_LOG(debug) << "Expecting incoming session connections from "sv << addr_string;

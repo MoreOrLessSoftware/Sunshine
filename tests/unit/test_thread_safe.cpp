@@ -143,3 +143,21 @@ TEST(ThreadSafeEvent, TimedPopReturnsARaisedValue) {
   ASSERT_TRUE(value);
   EXPECT_EQ(*value, 3);
 }
+
+TEST(ThreadSafeQueue, CallsTheRaiseHookForQueuedItemsOnly) {
+  safe::queue_t<int> queue {1, safe::queue_t<int>::overflow_policy_e::reject};
+  int calls = 0;
+  queue.set_raise_hook([&calls]() {
+    ++calls;
+  });
+
+  EXPECT_TRUE(queue.raise(1));
+  EXPECT_EQ(calls, 1);
+  EXPECT_FALSE(queue.raise(2));
+  EXPECT_EQ(calls, 1);
+
+  ASSERT_TRUE(queue.pop());
+  queue.set_raise_hook({});
+  EXPECT_TRUE(queue.raise(3));
+  EXPECT_EQ(calls, 1);
+}

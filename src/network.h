@@ -5,6 +5,10 @@
 #pragma once
 
 // standard includes
+#include <atomic>
+#include <chrono>
+#include <memory>
+#include <mutex>
 #include <tuple>
 #include <utility>
 
@@ -46,6 +50,58 @@ namespace net {
    * @brief Owning ENet packet pointer released with `enet_packet_destroy`.
    */
   using packet_t = util::safe_ptr<ENetPacket, enet_packet_destroy>;
+
+  /**
+   * @brief Wakes a thread that waits in service_host() from any other thread.
+   *
+   * It is a pair of loopback UDP sockets, so the wake-up can be waited for together with an ENet host's socket.
+   */
+  class waker_t {
+  public:
+    /**
+     * @brief Create a waker.
+     *
+     * @return The waker, or nullptr if its sockets could not be set up.
+     */
+    static std::shared_ptr<waker_t> create();
+
+    /**
+     * @brief End the current wait, or the next one if no thread is waiting.
+     */
+    void wake();
+
+    /**
+     * @brief Take back the wake-ups received so far; for the waiting thread.
+     */
+    void reset();
+
+    /**
+     * @brief Get the socket that becomes readable on a wake-up.
+     *
+     * @return Native socket handle.
+     */
+    boost::asio::ip::udp::socket::native_handle_type native_handle();
+
+  private:
+    boost::asio::io_context _io_context;
+    boost::asio::ip::udp::socket _receiver {_io_context};
+    boost::asio::ip::udp::socket _sender {_io_context};
+    std::mutex _sender_mutex;
+    std::atomic_bool _pending {false};
+  };
+
+  /**
+   * @brief Service an ENet host, waiting for an event, a wake-up or the timeout.
+   *
+   * It can also return without an event before the timeout, after network traffic or a timer ENet handled itself.
+   *
+   * @param host ENet host.
+   * @param event Receives the event.
+   * @param waker Waker that ends the wait early, or nullptr to only wait for the host.
+   * @param timeout Longest time to wait.
+   * @return Positive if there is an event, 0 if there is none, negative on failure.
+   */
+  int service_host(ENetHost *host, ENetEvent *event, waker_t *waker, std::chrono::milliseconds timeout);
 
   /**
    * @brief Enumerates supported net options.

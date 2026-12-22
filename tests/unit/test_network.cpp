@@ -6,6 +6,10 @@
 // test includes
 #include "../tests_common.h"
 
+// standard includes
+#include <chrono>
+#include <thread>
+
 // local includes
 #include <src/network.h>
 
@@ -199,4 +203,81 @@ TEST_F(BindAddressTest, LinkLocalAddresses) {
 TEST_F(BindAddressTest, WildcardAddressFunction) {
   ASSERT_EQ(net::af_to_any_address_string(net::af_e::IPV4), "0.0.0.0");
   ASSERT_EQ(net::af_to_any_address_string(net::af_e::BOTH), "::");
+}
+
+/**
+ * @brief Test fixture for waiting on an ENet host together with a waker
+ */
+class ServiceHostTest: public BaseTest {
+protected:
+  using clock = std::chrono::steady_clock;
+
+  void SetUp() override {
+    host = net::host_create(net::af_e::IPV4, address, 0);
+    ASSERT_TRUE(host);
+    waker = net::waker_t::create();
+    ASSERT_TRUE(waker);
+  }
+
+  std::chrono::milliseconds service(const std::chrono::milliseconds timeout) {
+    ENetEvent event;
+    const auto start = clock::now();
+    EXPECT_EQ(net::service_host(host.get(), &event, waker.get(), timeout), 0);
+    return std::chrono::duration_cast<std::chrono::milliseconds>(clock::now() - start);
+  }
+
+  ENetAddress address {};
+  net::host_t host;
+  std::shared_ptr<net::waker_t> waker;
+};
+
+TEST_F(ServiceHostTest, WaitsForTheTimeout) {
+  EXPECT_GE(service(std::chrono::milliseconds {100}).count(), 80);
+}
+
+TEST_F(ServiceHostTest, WakeEndsTheWait) {
+  std::jthread thread {[this]() {
+    std::this_thread::sleep_for(std::chrono::milliseconds {50});
+    waker->wake();
+  }};
+  EXPECT_LT(service(std::chrono::milliseconds {3000}).count(), 1000);
+}
+
+TEST_F(ServiceHostTest, EarlierWakesEndOnlyTheNextWait) {
+  waker->wake();
+  waker->wake();
+  EXPECT_LT(service(std::chrono::milliseconds {3000}).count(), 1000);
+  EXPECT_GE(service(std::chrono::milliseconds {100}).count(), 80);
+
+  // The waker still works after being reset
+  waker->wake();
+  EXPECT_LT(service(std::chrono::milliseconds {3000}).count(), 1000);
+}
+
+TEST_F(ServiceHostTest, WaitsWithoutAWaker) {
+  waker.reset();
+  EXPECT_GE(service(std::chrono::milliseconds {100}).count(), 80);
+}
+
+TEST_F(ServiceHostTest, ReturnsPeerEvents) {
+  ENetAddress server_address {};
+  ASSERT_EQ(enet_socket_get_address(host->socket, &server_address), 0);
+  const auto port = reinterpret_cast<const sockaddr_in *>(&server_address.address)->sin_port;
+  ASSERT_EQ(enet_address_set_host(&server_address, "127.0.0.1"), 0);
+  enet_address_set_port(&server_address, ntohs(port));
+
+  net::host_t client {enet_host_create(AF_INET, nullptr, 1, 1, 0, 0)};
+  ASSERT_TRUE(client);
+  ASSERT_NE(enet_host_connect(client.get(), &server_address, 1, 0), nullptr);
+
+  ENetEvent event {};
+  const auto deadline = clock::now() + std::chrono::seconds {5};
+  int result = 0;
+  while (result == 0 && clock::now() < deadline) {
+    ENetEvent client_event;
+    enet_host_service(client.get(), &client_event, 0);
+    result = net::service_host(host.get(), &event, waker.get(), std::chrono::milliseconds {20});
+  }
+  EXPECT_GT(result, 0);
+  EXPECT_EQ(event.type, ENET_EVENT_TYPE_CONNECT);
 }

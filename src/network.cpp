@@ -4,7 +4,16 @@
  */
 // standard includes
 #include <algorithm>
+#include <array>
 #include <sstream>
+
+#ifndef _WIN32
+  // platform includes
+  #include <poll.h>
+#endif
+
+// lib includes
+#include <enet/time.h>
 
 // local includes
 #include "config.h"
@@ -225,6 +234,110 @@ namespace net {
     enet_socket_set_option(host->socket, ENET_SOCKOPT_QOS, 1);
 
     return host;
+  }
+
+  std::shared_ptr<waker_t> waker_t::create() {
+    using boost::asio::ip::udp;
+
+    auto waker = std::make_shared<waker_t>();
+    const udp::endpoint loopback {boost::asio::ip::address_v4::loopback(), 0};
+    try {
+      waker->_receiver.open(udp::v4());
+      waker->_receiver.bind(loopback);
+      waker->_sender.open(udp::v4());
+      waker->_sender.bind(loopback);
+
+      // Connected to each other, so nothing else on this PC can cause wake-ups
+      waker->_receiver.connect(waker->_sender.local_endpoint());
+      waker->_sender.connect(waker->_receiver.local_endpoint());
+      waker->_receiver.non_blocking(true);
+      waker->_sender.non_blocking(true);
+    } catch (const boost::system::system_error &e) {
+      BOOST_LOG(warning) << "Couldn't create the control stream wake-up sockets: "sv << e.what();
+      return nullptr;
+    }
+    return waker;
+  }
+
+  void waker_t::wake() {
+    if (_pending.exchange(true)) {
+      return;  // the waiting thread hasn't handled the last wake-up yet
+    }
+
+    std::lock_guard lg {_sender_mutex};
+    boost::system::error_code ec;
+    _sender.send(boost::asio::buffer("", 1), 0, ec);
+    if (ec) {
+      _pending = false;
+    }
+  }
+
+  void waker_t::reset() {
+    boost::system::error_code ec;
+    std::array<char, 16> buffer;
+    do {
+      _receiver.receive(boost::asio::buffer(buffer), 0, ec);
+    } while (!ec);
+
+    // Only cleared once the socket is empty. A wake() before this sent nothing, but the caller looks for work next.
+    _pending = false;
+  }
+
+  boost::asio::ip::udp::socket::native_handle_type waker_t::native_handle() {
+    return _receiver.native_handle();
+  }
+
+  /**
+   * @brief Get how long an ENet host can be left alone before it has a resend or a ping to send.
+   *
+   * This mirrors ENet's internal enet_protocol_compute_wait_timeout().
+   *
+   * @param host ENet host that was just serviced.
+   * @param timeout Longest time to wait, in milliseconds.
+   * @return Time to wait in milliseconds, at least 1.
+   */
+  static enet_uint32 host_wait_time(const ENetHost *host, enet_uint32 timeout) {
+    for (auto *peer = host->peers; peer < host->peers + host->peerCount; ++peer) {
+      if (peer->state == ENET_PEER_STATE_DISCONNECTED || peer->state == ENET_PEER_STATE_ZOMBIE) {
+        continue;
+      }
+
+      if (!ENET_TIME_LESS(peer->nextTimeout, host->serviceTime)) {
+        timeout = std::min<enet_uint32>(timeout, ENET_TIME_DIFFERENCE(peer->nextTimeout, host->serviceTime) + 1);
+      }
+
+      enet_uint32 since_last_comm = 0;
+      if (peer->lastReceiveTime && peer->lastSendTime) {
+        since_last_comm = std::min<enet_uint32>(ENET_TIME_DIFFERENCE(host->serviceTime, peer->lastReceiveTime), ENET_TIME_DIFFERENCE(host->serviceTime, peer->lastSendTime));
+      }
+      timeout = std::min(timeout, since_last_comm < peer->pingInterval ? peer->pingInterval - since_last_comm : 0);
+    }
+
+    return std::max<enet_uint32>(timeout, 1);
+  }
+
+  int service_host(ENetHost *host, ENetEvent *event, waker_t *waker, std::chrono::milliseconds timeout) {
+    if (!waker) {
+      return enet_host_service(host, event, static_cast<enet_uint32>(timeout.count()));
+    }
+
+    if (const auto res = enet_host_service(host, event, 0); res != 0) {
+      return res;
+    }
+
+    const auto wait_time = static_cast<int>(host_wait_time(host, static_cast<enet_uint32>(timeout.count())));
+#ifdef _WIN32
+    std::array<WSAPOLLFD, 2> sockets {{{host->socket, POLLRDNORM, 0}, {waker->native_handle(), POLLRDNORM, 0}}};
+    const auto ready = WSAPoll(sockets.data(), static_cast<ULONG>(sockets.size()), wait_time);
+#else
+    std::array<pollfd, 2> sockets {{{host->socket, POLLIN, 0}, {waker->native_handle(), POLLIN, 0}}};
+    const auto ready = poll(sockets.data(), sockets.size(), wait_time);
+#endif
+    if (ready > 0 && sockets[1].revents) {
+      waker->reset();
+    }
+
+    return enet_host_service(host, event, 0);
   }
 
   /**
