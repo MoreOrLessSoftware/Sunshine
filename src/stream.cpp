@@ -617,6 +617,8 @@ namespace stream {
 
       std::unique_ptr<platf::deinit_t> qos;  ///< Lifetime guard for video-socket QoS configuration.
 
+      std::atomic<std::uint64_t> frames_without_fec {0};  ///< Frames sent without FEC because they were too large for it.
+
       /**
        * @brief A frame being sent in parts while it is encoded. See video_subframe.h.
        */
@@ -2371,7 +2373,10 @@ namespace stream {
         // If the number of FEC blocks needed exceeds the protocol limit, turn off FEC for this frame.
         // For normal FEC percentages, this should only happen for enormous frames (over 800 packets at 20%).
         if (fec_blocks_needed > MAX_FEC_BLOCKS) {
-          BOOST_LOG(warning) << "Skipping FEC for abnormally large encoded frame (needed "sv << fec_blocks_needed << " FEC blocks)"sv;
+          // At high bitrates this can be every frame, so only the first one gets a warning. join() logs the total.
+          if (session->video.frames_without_fec++ == 0) {
+            BOOST_LOG(warning) << "Skipping FEC for abnormally large encoded frame (needed "sv << fec_blocks_needed << " FEC blocks). Further ones in this session are only counted."sv;
+          }
           fecPercentage = 0;
           fec_blocks_needed = MAX_FEC_BLOCKS;
         }
@@ -2830,6 +2835,9 @@ namespace stream {
 
       BOOST_LOG(debug) << "Waiting for video to end..."sv;
       session.videoThread.join();
+      if (const auto frames = session.video.frames_without_fec.load(); frames > 0) {
+        BOOST_LOG(info) << "Sent "sv << frames << " frames without FEC in this session because they were too large for it"sv;
+      }
       BOOST_LOG(debug) << "Waiting for audio to end..."sv;
       session.audioThread.join();
       BOOST_LOG(debug) << "Waiting for control to end..."sv;
