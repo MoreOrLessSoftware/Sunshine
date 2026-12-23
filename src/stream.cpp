@@ -2374,7 +2374,8 @@ namespace stream {
         // For normal FEC percentages, this should only happen for enormous frames (over 800 packets at 20%).
         if (fec_blocks_needed > MAX_FEC_BLOCKS) {
           // At high bitrates this can be every frame, so only the first one gets a warning. join() logs the total.
-          if (session->video.frames_without_fec++ == 0) {
+          // With FEC turned off there was none to skip.
+          if (fecPercentage != 0 && session->video.frames_without_fec++ == 0) {
             BOOST_LOG(warning) << "Skipping FEC for abnormally large encoded frame (needed "sv << fec_blocks_needed << " FEC blocks). Further ones in this session are only counted."sv;
           }
           fecPercentage = 0;
