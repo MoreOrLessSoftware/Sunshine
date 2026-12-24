@@ -3544,6 +3544,21 @@ TEST(PluginsBundledTest, HdrControlManifestIsValid) {
   EXPECT_EQ(toggle.script, "toggle.ps1");
 }
 
+TEST(PluginsBundledTest, VirtualDisplayManifestIsValid) {
+  const fs::path dir = fs::path(SUNSHINE_SHADERS_DIR).parent_path().parent_path() / "plugins" / "virtual-display";
+  std::string error;
+  auto manifest = plugins::parse_manifest(json::parse(read_text(dir / "plugin.json")), dir, true, error);
+  ASSERT_TRUE(manifest) << error;
+  EXPECT_EQ(manifest->id, "virtual-display");
+  EXPECT_FALSE(manifest->elevated);  // Display settings belong to the signed-in user's session
+  EXPECT_TRUE(manifest->manages_display);  // Sunshine's own display device configuration would undo its changes
+  EXPECT_EQ(manifest->scripts.connect_script, "resume.ps1");
+  EXPECT_TRUE(manifest->scripts.disconnect_script.empty());  // The display stays while no client is connected
+  const auto reapply = std::ranges::find(manifest->options, "reapply_on_resume", &plugins::option_t::id);
+  ASSERT_NE(reapply, manifest->options.end());
+  EXPECT_EQ(reapply->default_value, true);
+}
+
 TEST(PluginsBundledTest, DisplayManagerManifestIsValid) {
   const fs::path dir = fs::path(SUNSHINE_SHADERS_DIR).parent_path().parent_path() / "plugins" / "display-manager";
   std::string error;

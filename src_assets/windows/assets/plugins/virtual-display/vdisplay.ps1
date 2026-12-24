@@ -142,3 +142,106 @@ function Restore-DisplaysOn($Before) {
         Write-Output "Couldn't put the other displays back: $($_.Exception.Message)"
     }
 }
+
+# Returns the client's frame rate times the refresh rate multiplier, the rate the virtual display should run at.
+function Get-StreamRefreshRate {
+    if ($env:SUNSHINE_CLIENT_FPS_X100) {
+        $fps = [decimal]$env:SUNSHINE_CLIENT_FPS_X100 / 100
+    }
+    else {
+        $fps = [decimal]$env:SUNSHINE_CLIENT_FPS
+    }
+    return $fps * [decimal]$env:SUNSHINE_PLUGIN_OPT_FPS_MULTIPLIER
+}
+
+# Picks the display resolution that suits a stream best from those in $Modes: the stream's own when it is there,
+# otherwise the one whose picture fills the most of the stream, without black bars. Resolutions that would be enlarged
+# to fit are only used when there is nothing else. $Current is kept unless another fills noticeably more, since changing
+# the resolution disturbs the application.
+function Select-StreamResolution($Modes, [int]$Width, [int]$Height, $Current) {
+    $measure = {
+        param($mode)
+        $scale = [Math]::Min($Width / $mode.Width, $Height / $mode.Height)
+        [pscustomobject]@{
+            Width = [int]$mode.Width
+            Height = [int]$mode.Height
+            Pixels = [long]$mode.Width * $mode.Height
+            Enlarged = $scale -gt 1
+            Fill = [Math]::Round($scale * $scale * $mode.Width * $mode.Height / ($Width * $Height), 3)
+        }
+    }
+    $sizes = @($Modes | ForEach-Object { & $measure $_ })
+    $exact = @($sizes | Where-Object { $_.Width -eq $Width -and $_.Height -eq $Height })
+    if ($exact.Count -gt 0) {
+        return $exact[0]
+    }
+
+    $now = & $measure $Current
+    $sharp = @($sizes | Where-Object { -not $_.Enlarged })
+    if ($sharp.Count -eq 0) {
+        # The stream is larger than every resolution, so more pixels are better
+        $best = $sizes | Sort-Object -Property Fill, Pixels -Descending | Select-Object -First 1
+    }
+    else {
+        $best = $sharp | Sort-Object -Property @{ Expression = 'Fill'; Descending = $true }, Pixels | Select-Object -First 1
+    }
+    if (-not $best -or (-not $now.Enlarged -and $best.Fill -lt $now.Fill + 0.01)) {
+        return $now
+    }
+    return $best
+}
+
+# Picks the refresh rate for the virtual display from those it has: the wanted one, otherwise the next higher one,
+# otherwise the highest. Windows lists whole numbers, rounding rates such as 239.44 either way, so one within 1 Hz is the
+# wanted one.
+function Select-VirtualRefreshRate([int[]]$Available, [decimal]$Wanted) {
+    $same = @($Available | Where-Object { [Math]::Abs($_ - $Wanted) -le 1 } | Sort-Object { [Math]::Abs($_ - $Wanted) })
+    if ($same.Count -gt 0) {
+        return $same[0]
+    }
+    $higher = @($Available | Where-Object { $_ -gt $Wanted } | Sort-Object)
+    if ($higher.Count -gt 0) {
+        return $higher[0]
+    }
+    return $Available | Sort-Object -Descending | Select-Object -First 1
+}
+
+# Switches the running virtual display to the mode it has that suits the client best. The driver only offers a fixed
+# list besides the mode the display was created with, so the resolution can differ from the client's.
+function Set-VirtualDisplayMode {
+    $width = [int]$env:SUNSHINE_CLIENT_WIDTH
+    $height = [int]$env:SUNSHINE_CLIENT_HEIGHT
+    if ($width -le 0 -or $height -le 0) {
+        Write-Output 'The client did not send a resolution; leaving the virtual display as it is'
+        return
+    }
+    if (-not (Test-Path $displayHelpers)) {
+        Write-Output "Can't change the virtual display's resolution: $displayHelpers is missing"
+        return
+    }
+    . $displayHelpers
+
+    # Sunshine streams the primary display, so prefer that one if another program, such as Apollo, has one too
+    $virtual = [DisplayManager]::GetTargets() | Where-Object { $_.Active -and $_.DevicePath -like '*#SMKD1CE#*' } |
+        Sort-Object -Property Primary -Descending | Select-Object -First 1
+    if (-not $virtual) {
+        Write-Output 'There is no virtual display to change'
+        return
+    }
+
+    $device = [DisplayManager]::GetDeviceName($virtual)
+    $modes = @([DisplayManager]::GetModes($device))
+    $current = [DisplayManager]::GetCurrentMode($device)
+    $size = Select-StreamResolution $modes $width $height $current
+    $rates = @($modes | Where-Object { $_.Width -eq $size.Width -and $_.Height -eq $size.Height } |
+        ForEach-Object { [int]$_.Frequency } | Sort-Object -Unique)
+    $rate = if ($rates.Count -gt 0) { Select-VirtualRefreshRate $rates (Get-StreamRefreshRate) } else { [int]$current.Frequency }
+
+    $was = "$($current.Width)x$($current.Height) $($current.Frequency) Hz"
+    if ($size.Width -eq $current.Width -and $size.Height -eq $current.Height -and [Math]::Abs($rate - $current.Frequency) -le 1) {
+        Write-Output "Keeping the virtual display at $was for a ${width}x${height} client"
+        return
+    }
+    Write-Output "Switching the virtual display from $was to $($size.Width)x$($size.Height) $rate Hz for a ${width}x${height} client"
+    [DisplayManager]::SetMode($device, [uint32]$size.Width, [uint32]$size.Height, [uint32]$rate)
+}

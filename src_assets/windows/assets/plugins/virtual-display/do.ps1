@@ -10,13 +10,7 @@ $ErrorActionPreference = 'Stop'
 
 $invariant = [Globalization.CultureInfo]::InvariantCulture
 
-if ($env:SUNSHINE_CLIENT_FPS_X100) {
-    $fps = [decimal]$env:SUNSHINE_CLIENT_FPS_X100 / 100
-}
-else {
-    $fps = [decimal]$env:SUNSHINE_CLIENT_FPS
-}
-$displayFps = $fps * [decimal]$env:SUNSHINE_PLUGIN_OPT_FPS_MULTIPLIER
+$displayFps = Get-StreamRefreshRate
 
 $vdisplayArgs = @('start', '--fps', $displayFps.ToString($invariant))
 if ($env:SUNSHINE_PLUGIN_OPT_SHARED -eq 'true') {
