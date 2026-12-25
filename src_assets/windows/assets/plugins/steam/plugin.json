@@ -1,0 +1,46 @@
+{
+  "id": "steam",
+  "name": "Steam",
+  "version": "1.0.0",
+  "summary": "Starts a Steam game with the stream, and ends the stream with the game.",
+  "description": "Lets a client start a stream straight into one of this PC's installed Steam games. The game runs in place of the application being streamed, and the stream ends when the game does. Streams that don't ask for a game aren't changed.\n\nIn Moonlight, add --launch-arg steam.game=<game> to the command that starts the stream. The game can be its name or its Steam app ID.",
+  "author": "Sunshine",
+  "homepage": "https://store.steampowered.com/about/",
+  "order": 610,
+  "launch_wait": 65,
+  "user_writable": ["launch"],
+  "icon": "material:sports_esports",
+  "scripts": {
+    "launch": "launch.ps1",
+    "undo": "undo.ps1"
+  },
+  "options": [
+    {
+      "id": "close_game",
+      "type": "boolean",
+      "label": "Close the game when the session is quit",
+      "description": "Quitting the session from the client closes the game it started. Disconnecting always leaves the game running.",
+      "default": true
+    },
+    {
+      "id": "show_wait",
+      "type": "number",
+      "label": "Wait for the game to show (seconds)",
+      "description": "The stream starts once the game's window is on the screen, so the desktop isn't shown first. If that takes longer than this, the stream starts anyway, so you can see what the game is waiting for. 0 starts the stream right away.",
+      "default": 30,
+      "min": 0,
+      "max": 60,
+      "step": 5
+    },
+    {
+      "id": "start_timeout",
+      "type": "number",
+      "label": "Time to start (seconds)",
+      "description": "The stream ends if the game hasn't started by then. Allow for Steam updating the game first.",
+      "default": 300,
+      "min": 30,
+      "max": 3600,
+      "step": 10
+    }
+  ]
+}
