@@ -26,6 +26,7 @@
 #include "client_commands.h"
 #include "config.h"
 #include "platform/common.h"
+#include "plugins.h"
 #include "rtsp.h"
 #include "utility.h"
 
@@ -205,6 +206,20 @@ namespace proc {
      */
     std::string get_display_plugin(int app_id, const std::string &client_uuid = {}) const;
     /**
+     * @brief Get the launch arguments the running app was started with.
+     *
+     * @return Arguments keyed by plugin ID, or an empty object when there are none or no app is running.
+     */
+    const nlohmann::json &launch_args() const;
+
+    /**
+     * @brief List the plugins that got launch arguments for the running app.
+     *
+     * @return Plugin IDs, in plugin order.
+     */
+    const std::vector<std::string> &launch_args_plugins() const;
+
+    /**
      * @brief Get last run app name.
      *
      * @return Name of the most recently launched application.
@@ -239,6 +254,10 @@ namespace proc {
     // The running app's connect commands before plugin options were resolved for a client; connect() resolves them again
     std::vector<cmd_t> _connect_cmds_base;
 
+    // What the client that started the running app sent for plugins, and which plugins got it
+    nlohmann::json _launch_args = nlohmann::json::object();
+    std::vector<std::string> _launch_args_plugins;
+
     // The first plugin command that failed while starting or ending the app; terminate() reports it
     std::optional<cmd_t> _failed_plugin_cmd;
 
@@ -248,6 +267,21 @@ namespace proc {
      * @param launch_session The client's launch session.
      */
     void set_client_env(const rtsp_stream::launch_session_t &launch_session);
+
+    /**
+     * @brief Wait until a plugin's launch script says the stream can start.
+     *
+     * @param launch What the plugin runs, which has just been started as the app's process.
+     * @return `false` when the script failed before that. Running out of time isn't a failure: the stream then starts anyway.
+     */
+    bool wait_until_ready(const plugins::launch_t &launch);
+
+    /**
+     * @brief Give the plugin commands of the running app the launch arguments of their plugin.
+     *
+     * @param cmds Commands from resolve_plugin_cmds().
+     */
+    void add_launch_args(std::vector<cmd_t> &cmds) const;
 
     /**
      * @brief Run one side of a prep command and wait for it to exit.

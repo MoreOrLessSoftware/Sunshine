@@ -8,6 +8,9 @@
 #include <atomic>
 #include <memory>
 
+// lib includes
+#include <nlohmann/json.hpp>
+
 // local includes
 #include "crypto.h"
 #include "thread_safe.h"
@@ -52,6 +55,7 @@ namespace rtsp_stream {
     std::string rtsp_url_scheme;  ///< URL scheme selected by the RTSP SETUP flow.
     uint32_t rtsp_iv_counter;  ///< Counter value mixed into encrypted RTSP IVs.
     std::string client_cert;  ///< PEM certificate for the paired Moonlight client.
+    nlohmann::json launch_args = nlohmann::json::object();  ///< Arguments the client sent for plugins, keyed by plugin ID. See plugins::parse_launch_args().
     std::shared_ptr<session_trace::recording_t> trace;  ///< The session's trace, when it is traced. See session_trace.h.
   };
 

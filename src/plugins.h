@@ -166,6 +166,7 @@ namespace plugins {
     std::string status;  ///< Reports the plugin's state and notices for the web UI. Runs as the signed-in user.
     std::string session_trace;  ///< Adds to a session's trace once it is complete. Runs as the signed-in user.
     std::string restore_displays;  ///< Undoes what the plugin did to the displays when asked to restore them.
+    std::string launch;  ///< Runs in place of the application when the client sent the plugin launch arguments; the stream ends when it exits.
   };
 
   /**
@@ -230,6 +231,7 @@ namespace plugins {
     bool elevated;  ///< Whether the do and undo scripts run elevated.
     bool manages_display;  ///< Whether the plugin sets up the display itself, replacing Sunshine's display device configuration.
     bool parallel;  ///< Whether the do and undo scripts may run alongside the other plugins' instead of in order.
+    int launch_wait = 0;  ///< Longest the client is kept waiting for the launch script to say it's ready, in seconds, or 0 to start the stream right away.
     bool idle_only;  ///< Whether the plugin can only be installed or uninstalled while no stream is running.
     bool restart_after_change;  ///< Whether Sunshine must restart after the plugin is installed or uninstalled for the change to take effect.
     bool default_active;  ///< Whether a bundled plugin is installed and activated the first time Sunshine starts with it.
@@ -432,6 +434,73 @@ namespace plugins {
    *         not installed and active, needs its install script to run again, or the client turned it off.
    */
   std::optional<nlohmann::json> resolved_options(const std::string &id, const nlohmann::json &app_overrides, const std::string &client_uuid);
+
+  /**
+   * @brief Longest a manifest's `launch_wait` may keep a client waiting, in seconds. Moonlight gives up on a launch after two minutes, which the do scripts also count towards.
+   */
+  constexpr int MAX_LAUNCH_WAIT = 75;
+
+  /**
+   * @brief Folder in a plugin's data directory its launch script makes the ready file in.
+   */
+  constexpr auto LAUNCH_FOLDER = "launch";
+
+  /**
+   * @brief What a plugin runs in place of an application.
+   */
+  struct launch_t {
+    config::prep_cmd_t cmd;  ///< The launch script as `do_cmd`, with its environment and log.
+    std::filesystem::path ready_file;  ///< File the script makes once the stream can start, or empty when the stream doesn't wait.
+    std::chrono::milliseconds wait {};  ///< Longest to wait for `ready_file`.
+  };
+
+  /**
+   * @brief Longest launch arguments, in bytes, a client may send.
+   */
+  constexpr std::size_t MAX_LAUNCH_ARGS_SIZE = 8 * 1024;
+
+  /**
+   * @brief Parse the launch arguments a client sent for plugins.
+   *
+   * They are a JSON object that maps plugin IDs to an object of arguments for that plugin, such as
+   * `{"playnite": {"game": "1234"}}`. Sunshine doesn't interpret the arguments themselves. Plugins that
+   * don't exist are allowed, since clients can't know what the host has.
+   *
+   * @param text The arguments, or an empty string for none.
+   * @param error Receives the reason when they are not valid.
+   * @return The arguments, an empty object for none, or `std::nullopt` when they are not valid.
+   */
+  std::optional<nlohmann::json> parse_launch_args(std::string_view text, std::string &error);
+
+  /**
+   * @brief List the plugins that get launch arguments for an application and a client.
+   *
+   * @param launch_args Arguments from `parse_launch_args()`.
+   * @param excluded IDs of the plugins the application opted out of.
+   * @param client_uuid UUID of the client, or empty for none.
+   * @return IDs, in plugin order, of the plugins that have arguments and run for the stream.
+   */
+  std::vector<std::string> launch_args_plugins(const nlohmann::json &launch_args, const std::vector<std::string> &excluded, const std::string &client_uuid);
+
+  /**
+   * @brief Build the variables that carry a plugin's launch arguments to its scripts.
+   *
+   * @param launch_args Arguments from `parse_launch_args()`.
+   * @param id Plugin ID.
+   * @return `SUNSHINE_PLUGIN_LAUNCH_ARGS`, holding the plugin's own arguments as ASCII JSON, or nothing when it has none.
+   */
+  std::map<std::string, std::string> launch_args_env(const nlohmann::json &launch_args, const std::string &id);
+
+  /**
+   * @brief Build the command that runs in place of the application, for the first plugin that has a launch script and got launch arguments.
+   *
+   * @param launch_args Arguments from `parse_launch_args()`.
+   * @param excluded IDs of the plugins the application opted out of.
+   * @param app_overrides The application's `plugin-options`.
+   * @param client_uuid UUID of the client, or empty for none.
+   * @return What to run, or `std::nullopt` when the application runs as usual.
+   */
+  std::optional<launch_t> launch_command(const nlohmann::json &launch_args, const std::vector<std::string> &excluded, const nlohmann::json &app_overrides, const std::string &client_uuid);
 
   /**
    * @brief Check whether a client turned a plugin off for its streams.

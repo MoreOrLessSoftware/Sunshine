@@ -15,6 +15,7 @@
 #include <utility>
 
 // lib includes
+#include <boost/algorithm/string/join.hpp>
 #include <boost/asio/ssl/context.hpp>
 #include <boost/asio/ssl/context_base.hpp>
 #include <boost/property_tree/json_parser.hpp>
@@ -570,6 +571,40 @@ namespace nvhttp {
     auto prepend_iv_p = (uint8_t *) &prepend_iv;
     std::copy(prepend_iv_p, prepend_iv_p + sizeof(prepend_iv), std::begin(launch_session->iv));
     return launch_session;
+  }
+
+  bool read_launch_args(boost::property_tree::ptree &tree, const args_t &args, rtsp_stream::launch_session_t &launch_session) {
+    std::string error;
+    auto launch_args = plugins::parse_launch_args(get_arg(args, "launchArgs", ""), error);
+    if (!launch_args) {
+      BOOST_LOG(warning) << "Rejecting a client's launch arguments: "sv << error;
+      tree.put("root.<xmlattr>.status_code", 400);
+      tree.put("root.<xmlattr>.status_message", error);
+      return false;
+    }
+    launch_session.launch_args = std::move(*launch_args);
+    return true;
+  }
+
+  bool can_resume_with(boost::property_tree::ptree &tree, const nlohmann::json &requested, const nlohmann::json &running) {
+    if (requested.empty() || requested == running) {
+      return true;
+    }
+    tree.put("root.<xmlattr>.status_code", 409);
+    tree.put("root.<xmlattr>.status_message", "The running app was started with other launch arguments");
+    return false;
+  }
+
+  void put_current_launch_args(boost::property_tree::ptree &tree, const nlohmann::json &running) {
+    if (!running.empty()) {
+      tree.put("root.MlCurrentLaunchArgs", running.dump(-1, ' ', true));
+    }
+  }
+
+  void put_launch_args_plugins(boost::property_tree::ptree &tree, const rtsp_stream::launch_session_t &launch_session, const std::vector<std::string> &plugin_ids) {
+    if (!launch_session.launch_args.empty()) {
+      tree.put("root.launchArgsPlugins", boost::algorithm::join(plugin_ids, ","));
+    }
   }
 
   bool session_trace_requested(const args_t &args) {
@@ -1362,6 +1397,8 @@ namespace nvhttp {
     tree.put("root.PyroWaveHostLinkMbps", 0);
     // Clients may ask for the session to be traced at launch, and send their own trace once it ends
     tree.put("root.MlSessionTrace", 1);
+    // Clients may send arguments for plugins at launch
+    tree.put("root.MlLaunchArgs", 1);
 
     if (!config::nvhttp.external_ip.empty()) {
       tree.put("root.ExternalIP", config::nvhttp.external_ip);
@@ -1369,6 +1406,9 @@ namespace nvhttp {
 
     auto current_appid = proc::proc.running();
     tree.put("root.PairStatus", pair_status);
+    if (pair_status == 1 && current_appid > 0) {
+      put_current_launch_args(tree, proc::proc.launch_args());
+    }
     tree.put("root.currentgame", current_appid);
     tree.put("root.state", current_appid > 0 ? "SUNSHINE_SERVER_BUSY" : "SUNSHINE_SERVER_FREE");
 
@@ -1483,6 +1523,11 @@ namespace nvhttp {
 
     host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
     auto launch_session = make_launch_session(host_audio, args);
+    if (!read_launch_args(tree, args, *launch_session)) {
+      tree.put("root.gamesession", 0);
+
+      return;
+    }
     start_session_trace(args, *launch_session, (int) appid, false);
 
     // A plugin that sets up the display does so in its do script, so the encoders are probed once that has run
@@ -1550,6 +1595,7 @@ namespace nvhttp {
     );
     tree.put("root.gamesession", 1);
     put_session_trace_id(tree, args, *launch_session);
+    put_launch_args_plugins(tree, *launch_session, proc::proc.launch_args_plugins());
 
     rtsp_stream::launch_session_raise(launch_session);
     record_client_connection(launch_session->client_uuid);
@@ -1610,6 +1656,11 @@ namespace nvhttp {
       host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
     }
     const auto launch_session = make_launch_session(host_audio, args);
+    if (!read_launch_args(tree, args, *launch_session) || !can_resume_with(tree, launch_session->launch_args, proc::proc.launch_args())) {
+      tree.put("root.resume", 0);
+
+      return;
+    }
     start_session_trace(args, *launch_session, current_appid, true);
 
     // A plugin that sets up the display may do so in its connect script, so the encoders are probed once that has run
@@ -1668,6 +1719,7 @@ namespace nvhttp {
     );
     tree.put("root.resume", 1);
     put_session_trace_id(tree, args, *launch_session);
+    put_launch_args_plugins(tree, *launch_session, proc::proc.launch_args_plugins());
 
     rtsp_stream::launch_session_raise(launch_session);
     record_client_connection(launch_session->client_uuid);

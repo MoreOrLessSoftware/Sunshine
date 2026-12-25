@@ -130,11 +130,12 @@ the **Plugins** page reads the feed of every plugin imported from a URL, and a p
 | `elevated`    | No       | Run the do, undo, connect and disconnect scripts as administrator. Defaults to `false`. Install and uninstall always run as administrator. |
 | `parallel`    | No       | `true` when the do and undo scripts don't depend on any other plugin's, and no other plugin's depend on them. They then start as soon as a stream starts or ends and run alongside the other plugins' scripts, instead of waiting their turn, and the stream starts once all do scripts have finished. Connect and disconnect scripts still run in turn. Defaults to `false`. |
 | `manages_display` | No   | `true` when the plugin creates or arranges displays itself. While it is active for an application, Sunshine skips its *Device configuration* setting when a stream starts or resumes. When several such plugins are active for an application, only the first in plugin order runs, and activating one turns it off for the applications another such plugin already serves. Defaults to `false`. |
+| `launch_wait` | No       | Keeps the client waiting, for up to this many seconds (at most 75), until the plugin's `launch` script says the stream can start; see [Launch arguments](#launch-arguments). Defaults to `0`, which starts the stream right away. |
 | `idle_only`   | No       | `true` when installing or uninstalling the plugin must wait until no stream is running, such as for a plugin that installs a driver a stream may be using. Defaults to `false`. |
 | `restart_after_change` | No | `true` when Sunshine must restart after the plugin is installed or uninstalled for the change to take effect, such as for a driver Sunshine looks for when it starts. The web UI then offers to restart Sunshine. Defaults to `false`. |
 | `default_active` | No    | `true` for a bundled plugin that Sunshine installs and activates the first time it starts with it. A user who uninstalls it keeps it uninstalled, and an install that fails isn't tried again. Custom plugins ignore it. Defaults to `false`. |
 | `uninstall_with_sunshine` | No | `true` when uninstalling Sunshine should uninstall the plugin first, such as to remove a driver its install script installed. Sunshine's uninstaller runs the uninstall script with the plugin's saved options, after the service is stopped, as `sunshine.exe --uninstall-plugins` does. Upgrading Sunshine leaves the plugin installed. Defaults to `false`. |
-| `scripts`     | No       | Any of `install`, `uninstall`, `do`, `undo`, `connect`, `disconnect`, `apply`, `status`, `session_trace` and `restore_displays`. Each must be a `.ps1` file directly inside the plugin folder. See [Applying options](#applying-options) for `apply`, [Status and notices](#status-and-notices) for `status`, [Session traces](#session-traces) for `session_trace` and [Restoring displays](#restoring-displays) for `restore_displays`. |
+| `scripts`     | No       | Any of `install`, `uninstall`, `do`, `undo`, `connect`, `disconnect`, `apply`, `status`, `session_trace`, `restore_displays` and `launch`. Each must be a `.ps1` file directly inside the plugin folder. See [Applying options](#applying-options) for `apply`, [Status and notices](#status-and-notices) for `status`, [Session traces](#session-traces) for `session_trace`, [Restoring displays](#restoring-displays) for `restore_displays` and [Launch arguments](#launch-arguments) for `launch`. |
 | `options`     | No       | Options shown in the web UI.                                                                                        |
 | `actions`     | No       | Buttons shown on the plugin's card once it is installed. Each has an `id` (like an option ID), a `script` (a `.ps1` file directly inside the plugin folder), and optionally a `label` and `description`. Action scripts always run as administrator. |
 | `panel`       | No       | A page shown on the plugin's card once it is installed: `file` (an `.html` file directly inside the plugin folder), and optionally `port` and `height`: in pixels from 100 to 2000 (default 360), or `"auto"` to grow and shrink with the page's content, which then shouldn't set its own height to fill the frame. The panel also shows on the plugin's page in Sunshine's *Configuration* unless `config_page` is `false`, for a panel only useful while setting the plugin up. |
@@ -268,6 +269,37 @@ installed plugin that has one, active or not, in plugin order, the way the undo 
 the plugin is `elevated`, with the plugin's options and its output added to its log. Each has a minute to finish. Last,
 Sunshine clears its own saved display settings and turns on every connected display.
 
+## Launch arguments
+A client can send arguments for plugins when it starts a stream, such as which game to run. They are a JSON object that
+maps plugin IDs to an object of arguments, at most 8 KB in all:
+
+```json
+{"my-plugin": {"game": "1234"}}
+```
+
+The plugin's do, undo, connect, disconnect and launch scripts get its own arguments as JSON in
+`SUNSHINE_PLUGIN_LAUNCH_ARGS`, which isn't set when the client sent none for it. Sunshine doesn't check what's inside, so
+validate it, and never build a command line from it. Arguments appear in Sunshine's debug log, so they mustn't hold secrets.
+
+A plugin with a `launch` script runs it in place of the application when it gets arguments. The script starts once every
+plugin's do script and the preparation commands have run, and has no time limit: the stream ends when it exits, so it
+should wait for whatever it starts. When the client quits instead, Sunshine ends the script and the programs it started,
+then runs the undo scripts. When several plugins could launch, only the first in plugin order does. Without arguments the
+application runs as usual.
+
+The script has no console window, and is ended without warning when the client quits, so clean up in the undo script.
+
+To keep the desktop out of sight until there's something to show, set `launch_wait` in the manifest and list `launch` in
+`user_writable`. The launch script then gets a path in `SUNSHINE_PLUGIN_READY_FILE`, and the stream starts once it makes
+a file there. The client shows that it's starting until then. The stream starts anyway when `launch_wait` runs out, and
+the client gets an error if the script fails first. Clients give up after about two minutes, do scripts included.
+
+A client that resumes with other arguments than the running application was started with gets an error, so it can quit
+the application first. Clients can tell that a host takes arguments by `MlLaunchArgs` in `/serverinfo`, which
+also gives paired clients the running application's arguments as `MlCurrentLaunchArgs`; they send them,
+URL-encoded, as `launchArgs` in `/launch` and `/resume`, and `launchArgsPlugins` in the response lists the plugins that
+got theirs.
+
 ## Applying options
 An option that needs more than a new value at the next stream, such as a driver setting, can set `"apply": true`.
 The manifest must then have an `apply` script. When *Save options* changes such an option on an installed plugin,
@@ -396,6 +428,9 @@ most recently launched or resumed it:
 | `SUNSHINE_CLIENT_AUDIO_CONFIGURATION`  | `2.0`, `5.1` or `7.1`.                                                      |
 | `SUNSHINE_CLIENT_AUDIO_SURROUND_PARAMS` | The surround channel parameters.                                           |
 | `SUNSHINE_SESSION_TRACE_ID`, `SUNSHINE_SESSION_TRACE_DIR` | When the session is traced, its trace's ID and folder (see [Session traces](#session-traces)), which programs the script starts inherit. |
+
+They receive `SUNSHINE_PLUGIN_LAUNCH_ARGS` as well when the client sent [launch arguments](#launch-arguments) for the
+plugin. The launch script receives all of these too.
 
 A client command's script receives `SUNSHINE_CLIENT_COMMAND_ID`, `SUNSHINE_CLIENT_COMMAND_LABEL`,
 `SUNSHINE_CLIENT_NAME`, `SUNSHINE_APP_ID` and `SUNSHINE_APP_NAME`, and `SUNSHINE_SESSION_TRACE_ID` and

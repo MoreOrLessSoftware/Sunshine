@@ -384,6 +384,21 @@ namespace proc {
     _app.prep_cmds = resolve_plugin_cmds(iter->prep_cmds, iter->plugin_options, launch_session->client_uuid);
     _connect_cmds_base = iter->connect_cmds;
     _app.connect_cmds = resolve_plugin_cmds(_connect_cmds_base, iter->plugin_options, launch_session->client_uuid);
+    _launch_args = launch_session->launch_args;
+    _launch_args_plugins = plugins::launch_args_plugins(_launch_args, _app.exclude_plugins, launch_session->client_uuid);
+    add_launch_args(_app.prep_cmds);
+    add_launch_args(_app.connect_cmds);
+
+    // A plugin the client sent launch arguments may run something else in place of the app
+    const auto plugin_launch = plugins::launch_command(_launch_args, _app.exclude_plugins, _app.plugin_options, launch_session->client_uuid);
+    if (plugin_launch) {
+      BOOST_LOG(info) << "The "sv << plugin_launch->cmd.plugin << " plugin launches in place of ["sv << _app.name << ']';
+      _app.cmd = plugin_launch->cmd.do_cmd;
+      _app.elevated = plugin_launch->cmd.elevated;
+      // The stream lasts exactly as long as the script does
+      _app.auto_detach = false;
+      _app.wait_all = false;
+    }
     _app_prep_ran.assign(_app.prep_cmds.size(), false);
 
     // Add Stream-specific environment variables
@@ -464,11 +479,23 @@ namespace proc {
                                               find_working_directory(_app.cmd, _env) :
                                               boost::filesystem::path(_app.working_dir);
       BOOST_LOG(info) << "Executing: ["sv << _app.cmd << "] in ["sv << working_dir << ']';
-      _process = platf::run_command(_app.elevated, true, _app.cmd, working_dir, _env, _pipe.get(), ec, &_process_group);
+      auto log = plugin_launch ? open_cmd_log(plugin_launch->cmd, "Launch"sv, _app.name) : file_t {};
+      if (plugin_launch && !plugin_launch->ready_file.empty()) {
+        // One left from an earlier launch would start the stream too soon
+        std::error_code ignored;
+        std::filesystem::remove(plugin_launch->ready_file, ignored);
+      }
+      const auto env = plugin_launch ? prep_cmd_env(_env, plugin_launch->cmd) : _env;
+      // A launch script runs for the whole stream, so it gets no console window
+      _process = platf::run_command(_app.elevated, !plugin_launch, _app.cmd, working_dir, env, log ? log.get() : _pipe.get(), ec, &_process_group);
       if (ec) {
         BOOST_LOG(warning) << "Couldn't run ["sv << _app.cmd << "]: System: "sv << ec.message();
         return -1;
       }
+    }
+
+    if (plugin_launch && !wait_until_ready(*plugin_launch)) {
+      return -1;
     }
 
     _app_launch_time = std::chrono::steady_clock::now();
@@ -561,6 +588,40 @@ namespace proc {
     }
   }
 
+  bool proc_t::wait_until_ready(const plugins::launch_t &launch) {
+    if (launch.ready_file.empty()) {
+      return true;
+    }
+
+    const auto started = std::chrono::steady_clock::now();
+    std::error_code ec;
+    while (!std::filesystem::exists(launch.ready_file, ec)) {
+      if (!_process.running()) {
+        if (const auto code = _process.native_exit_code(); code != 0) {
+          BOOST_LOG(error) << "The "sv << launch.cmd.plugin << " plugin couldn't launch: its script exited with code ["sv << code << ']';
+          _failed_plugin_cmd = launch.cmd;
+          return false;
+        }
+        return true;
+      }
+      if (std::chrono::steady_clock::now() - started >= launch.wait) {
+        BOOST_LOG(warning) << "The "sv << launch.cmd.plugin << " plugin wasn't ready in time, so the stream starts anyway"sv;
+        return true;
+      }
+      std::this_thread::sleep_for(50ms);
+    }
+    BOOST_LOG(info) << "The "sv << launch.cmd.plugin << " plugin was ready after "sv << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count() << " ms"sv;
+    return true;
+  }
+
+  void proc_t::add_launch_args(std::vector<cmd_t> &cmds) const {
+    for (auto &cmd : cmds) {
+      if (!cmd.plugin.empty()) {
+        cmd.env.merge(plugins::launch_args_env(_launch_args, cmd.plugin));
+      }
+    }
+  }
+
   bool proc_t::run_prep(const cmd_t &prep_cmd, const std::string &cmd, std::string_view label) {
     std::error_code ec;
     boost::filesystem::path working_dir = _app.working_dir.empty() ?
@@ -597,6 +658,7 @@ namespace proc {
     // The connect commands, and the Undo commands of the app later, act for the client now streaming
     set_client_env(launch_session);
     _app.connect_cmds = resolve_plugin_cmds(_connect_cmds_base, _app.plugin_options, launch_session.client_uuid);
+    add_launch_args(_app.connect_cmds);
 
     for (; _connect_cmds_in_effect < _app.connect_cmds.size(); ++_connect_cmds_in_effect) {
       const auto &cmd = _app.connect_cmds[_connect_cmds_in_effect];
@@ -686,6 +748,9 @@ namespace proc {
 
     _pipe.reset();
 
+    _launch_args = nlohmann::json::object();
+    _launch_args_plugins.clear();
+
     // Quitting runs the app's Undo commands only; the connect commands end with the app
     _connect_cmds_in_effect = 0;
 
@@ -743,6 +808,14 @@ namespace proc {
       return plugins::display_plugin(iter->exclude_plugins, client_uuid);
     }
     return iter->display_plugin;
+  }
+
+  const nlohmann::json &proc_t::launch_args() const {
+    return _launch_args;
+  }
+
+  const std::vector<std::string> &proc_t::launch_args_plugins() const {
+    return _launch_args_plugins;
   }
 
   std::string proc_t::get_last_run_app_name() {

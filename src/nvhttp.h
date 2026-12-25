@@ -404,6 +404,43 @@ namespace nvhttp {
   bool end_session();
 
   /**
+   * @brief Read the arguments the client sent for plugins into its launch session.
+   *
+   * @param tree Response to the request, which gets the error when the arguments are not valid.
+   * @param args Arguments of the launch or resume request, with the plugins' arguments as JSON in `launchArgs`.
+   * @param launch_session The session, which keeps the arguments.
+   * @return `false` when the arguments are not valid.
+   */
+  bool read_launch_args(boost::property_tree::ptree &tree, const SimpleWeb::CaseInsensitiveMultimap &args, rtsp_stream::launch_session_t &launch_session);
+
+  /**
+   * @brief Check whether a client may resume the running app with the launch arguments it sent.
+   *
+   * @param tree Response to the resume request, which gets the error when it can't resume.
+   * @param requested Arguments the client sent, or an empty object for none.
+   * @param running Arguments the running app was started with.
+   * @return `true` when the client sent none or the same ones.
+   */
+  bool can_resume_with(boost::property_tree::ptree &tree, const nlohmann::json &requested, const nlohmann::json &running);
+
+  /**
+   * @brief Tell a paired client the launch arguments of the running app, so it knows whether it can resume with its own.
+   *
+   * @param tree Response to the serverinfo request, which gets them as JSON in `MlCurrentLaunchArgs` when there are any.
+   * @param running Arguments the running app was started with.
+   */
+  void put_current_launch_args(boost::property_tree::ptree &tree, const nlohmann::json &running);
+
+  /**
+   * @brief Tell a client that sent launch arguments which plugins got them.
+   *
+   * @param tree Response to the launch or resume request, which gets the plugin IDs in `launchArgsPlugins`, separated by commas.
+   * @param launch_session The session.
+   * @param plugin_ids Plugins that got arguments.
+   */
+  void put_launch_args_plugins(boost::property_tree::ptree &tree, const rtsp_stream::launch_session_t &launch_session, const std::vector<std::string> &plugin_ids);
+
+  /**
    * @brief Check whether the client asked for its session to be traced.
    *
    * @param args Arguments of the launch or resume request.

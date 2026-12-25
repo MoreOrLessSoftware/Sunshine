@@ -26,3 +26,57 @@ TEST(NvhttpEndSession, ReportsNothingToEndWhenIdle) {
 
   EXPECT_FALSE(nvhttp::end_session());
 }
+
+TEST(NvhttpLaunchArgs, AreReadIntoTheLaunchSession) {
+  rtsp_stream::launch_session_t launch_session {};
+  boost::property_tree::ptree tree;
+  SimpleWeb::CaseInsensitiveMultimap args;
+
+  EXPECT_TRUE(nvhttp::read_launch_args(tree, args, launch_session));
+  EXPECT_EQ(launch_session.launch_args, nlohmann::json::object());
+
+  args.emplace("launchArgs", R"({"playnite":{"game":"Tinykin"}})");
+  EXPECT_TRUE(nvhttp::read_launch_args(tree, args, launch_session));
+  EXPECT_EQ(launch_session.launch_args["playnite"]["game"], "Tinykin");
+  EXPECT_TRUE(tree.empty());
+
+  args.clear();
+  args.emplace("launchArgs", "not json");
+  EXPECT_FALSE(nvhttp::read_launch_args(tree, args, launch_session));
+  EXPECT_EQ(tree.get<int>("root.<xmlattr>.status_code"), 400);
+}
+
+TEST(NvhttpLaunchArgs, ResumeNeedsNoneOrTheSameOnes) {
+  const auto running = nlohmann::json::parse(R"({"p":{"a":1,"b":2}})");
+  boost::property_tree::ptree tree;
+
+  EXPECT_TRUE(nvhttp::can_resume_with(tree, nlohmann::json::object(), running));
+  EXPECT_TRUE(nvhttp::can_resume_with(tree, nlohmann::json::parse(R"({"p":{"b":2,"a":1}})"), running));
+  EXPECT_TRUE(tree.empty());
+
+  EXPECT_FALSE(nvhttp::can_resume_with(tree, nlohmann::json::parse(R"({"p":{"a":2}})"), running));
+  EXPECT_EQ(tree.get<int>("root.<xmlattr>.status_code"), 409);
+}
+
+TEST(NvhttpLaunchArgs, ServerInfoHasTheRunningOnes) {
+  boost::property_tree::ptree tree;
+  nvhttp::put_current_launch_args(tree, nlohmann::json::object());
+  EXPECT_TRUE(tree.empty());
+  nvhttp::put_current_launch_args(tree, nlohmann::json::parse(R"({"p":{"game":"x"}})"));
+  EXPECT_EQ(tree.get<std::string>("root.MlCurrentLaunchArgs"), R"({"p":{"game":"x"}})");
+}
+
+TEST(NvhttpLaunchArgs, ClientsThatSentThemAreToldWhichPluginsGotThem) {
+  rtsp_stream::launch_session_t launch_session {};
+  launch_session.launch_args = nlohmann::json::object();
+  boost::property_tree::ptree tree;
+
+  nvhttp::put_launch_args_plugins(tree, launch_session, {});
+  EXPECT_FALSE(tree.get_optional<std::string>("root.launchArgsPlugins"));
+
+  launch_session.launch_args = nlohmann::json::parse(R"({"a":{},"b":{}})");
+  nvhttp::put_launch_args_plugins(tree, launch_session, {});
+  EXPECT_EQ(tree.get<std::string>("root.launchArgsPlugins"), "");
+  nvhttp::put_launch_args_plugins(tree, launch_session, {"a", "b"});
+  EXPECT_EQ(tree.get<std::string>("root.launchArgsPlugins"), "a,b");
+}

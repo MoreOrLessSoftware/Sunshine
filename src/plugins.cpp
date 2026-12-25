@@ -1618,6 +1618,13 @@ namespace plugins {
       }
       manifest.idle_only = node["idle_only"].get<bool>();
     }
+    if (node.contains("launch_wait")) {
+      if (!node["launch_wait"].is_number_integer() || node["launch_wait"].get<int>() < 0 || node["launch_wait"].get<int>() > MAX_LAUNCH_WAIT) {
+        error = std::format("'launch_wait' must be a whole number from 0 to {}", MAX_LAUNCH_WAIT);
+        return std::nullopt;
+      }
+      manifest.launch_wait = node["launch_wait"].get<int>();
+    }
     if (node.contains("restart_after_change")) {
       if (!node["restart_after_change"].is_boolean()) {
         error = "'restart_after_change' must be a boolean";
@@ -1655,10 +1662,11 @@ namespace plugins {
           !read_string(scripts, "apply", manifest.scripts.apply, error) ||
           !read_string(scripts, "status", manifest.scripts.status, error) ||
           !read_string(scripts, "session_trace", manifest.scripts.session_trace, error) ||
-          !read_string(scripts, "restore_displays", manifest.scripts.restore_displays, error)) {
+          !read_string(scripts, "restore_displays", manifest.scripts.restore_displays, error) ||
+          !read_string(scripts, "launch", manifest.scripts.launch, error)) {
         return std::nullopt;
       }
-      for (const auto *script : {&manifest.scripts.install, &manifest.scripts.uninstall, &manifest.scripts.do_script, &manifest.scripts.undo_script, &manifest.scripts.connect_script, &manifest.scripts.disconnect_script, &manifest.scripts.apply, &manifest.scripts.status, &manifest.scripts.session_trace, &manifest.scripts.restore_displays}) {
+      for (const auto *script : {&manifest.scripts.install, &manifest.scripts.uninstall, &manifest.scripts.do_script, &manifest.scripts.undo_script, &manifest.scripts.connect_script, &manifest.scripts.disconnect_script, &manifest.scripts.apply, &manifest.scripts.status, &manifest.scripts.session_trace, &manifest.scripts.restore_displays, &manifest.scripts.launch}) {
         if (!is_valid_script(*script, dir, error)) {
           return std::nullopt;
         }
@@ -3286,7 +3294,7 @@ namespace plugins {
   bool per_stream(const manifest_t &manifest) {
     const auto &scripts = manifest.scripts;
     return !scripts.do_script.empty() || !scripts.undo_script.empty() || !scripts.connect_script.empty() ||
-           !scripts.disconnect_script.empty() || !manifest.client_commands.empty() || manifest.manages_display;
+           !scripts.disconnect_script.empty() || !scripts.launch.empty() || !manifest.client_commands.empty() || manifest.manages_display;
   }
 
   bool idle_only(const std::string &id) {
@@ -3442,6 +3450,81 @@ namespace plugins {
       return std::nullopt;
     }
     return stream_options(reg, *manifest, app_overrides, client_uuid);
+  }
+
+  std::optional<nlohmann::json> parse_launch_args(std::string_view text, std::string &error) {
+    if (text.empty()) {
+      return nlohmann::json::object();
+    }
+    if (text.size() > MAX_LAUNCH_ARGS_SIZE) {
+      error = std::format("Launch arguments are longer than {} bytes", MAX_LAUNCH_ARGS_SIZE);
+      return std::nullopt;
+    }
+
+    auto parsed = nlohmann::json::parse(text, nullptr, false);
+    if (!parsed.is_object()) {
+      error = "Launch arguments must be a JSON object";
+      return std::nullopt;
+    }
+    for (const auto &[id, args] : parsed.items()) {
+      if (!is_valid_id(id)) {
+        error = "Launch arguments must be keyed by plugin ID";
+        return std::nullopt;
+      }
+      if (!args.is_object()) {
+        error = std::format("Launch arguments for '{}' must be an object", id);
+        return std::nullopt;
+      }
+    }
+    return parsed;
+  }
+
+  std::vector<std::string> launch_args_plugins(const nlohmann::json &launch_args, const std::vector<std::string> &excluded, const std::string &client_uuid) {
+    auto &reg = registry();
+    std::scoped_lock lock {reg.mutex};
+
+    std::vector<std::string> ids;
+    for (const auto &manifest : reg.manifests) {
+      if (launch_args.contains(manifest.id) && runs_for_streams(reg, manifest) && std::ranges::find(excluded, manifest.id) == excluded.end() && !off_for_client(reg, manifest.id, client_uuid)) {
+        ids.push_back(manifest.id);
+      }
+    }
+    return ids;
+  }
+
+  std::map<std::string, std::string> launch_args_env(const nlohmann::json &launch_args, const std::string &id) {
+    if (!launch_args.contains(id)) {
+      return {};
+    }
+    // ASCII, so no script has to care about the encoding of its environment
+    return {{"SUNSHINE_PLUGIN_LAUNCH_ARGS", launch_args[id].dump(-1, ' ', true)}};
+  }
+
+  std::optional<launch_t> launch_command(const nlohmann::json &launch_args, const std::vector<std::string> &excluded, const nlohmann::json &app_overrides, const std::string &client_uuid) {
+    const auto ids = launch_args_plugins(launch_args, excluded, client_uuid);
+
+    auto &reg = registry();
+    std::scoped_lock lock {reg.mutex};
+    for (const auto &id : ids) {
+      const auto *manifest = find_manifest(reg, id);
+      if (!manifest || manifest->scripts.launch.empty()) {
+        continue;
+      }
+      config::prep_cmd_t cmd {script_command(manifest->dir / manifest->scripts.launch), std::string {}, bool {manifest->elevated}, config::prep_cmd_t::type_e::app};
+      cmd.env = script_env(*manifest, stream_options(reg, *manifest, app_overrides, client_uuid), reg.paths);
+      cmd.env.merge(launch_args_env(launch_args, id));
+      cmd.plugin = id;
+      cmd.log_file = path_to_utf8(plugin_log_file(reg.paths, id));
+
+      launch_t launch {std::move(cmd), {}, {}};
+      if (manifest->launch_wait > 0) {
+        launch.ready_file = plugin_data_dir(reg.paths, id) / LAUNCH_FOLDER / "ready";
+        launch.wait = std::chrono::seconds(manifest->launch_wait);
+        launch.cmd.env["SUNSHINE_PLUGIN_READY_FILE"] = path_to_utf8(fs::path(launch.ready_file).make_preferred());
+      }
+      return launch;
+    }
+    return std::nullopt;
   }
 
   bool disabled_for_client(const std::string &id, const std::string &client_uuid) {

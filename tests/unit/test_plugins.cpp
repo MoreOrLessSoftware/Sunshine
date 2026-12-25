@@ -36,6 +36,7 @@
 #include <src/config.h>
 #include <src/plugins.h>
 #include <src/process.h>
+#include <src/rtsp.h>
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
   #include <src/system_tray.h>
 #endif
@@ -258,7 +259,7 @@ protected:
   void SetUp() override {
     BaseTest::SetUp();
     root = fs::temp_directory_path() / "sunshine_plugins_test";  // NOSONAR(cpp:S5443): safe for tests
-    fs::remove_all(root);
+    remove_root();
     builtin_dir = root / "builtin";
     custom_dir = root / "custom";
     data_dir = root / "data";
@@ -282,6 +283,23 @@ protected:
     };
   }
 
+  /**
+   * @brief Delete the test's folder, which a script that was just stopped can hold for a moment longer.
+   *
+   * It must not throw: that would skip the rest of TearDown(), which gives std::cout its own buffer back.
+   */
+  void remove_root() const {
+    std::error_code ec;
+    for (int attempt = 0; attempt < 100; ++attempt) {
+      fs::remove_all(root, ec);
+      if (!ec) {
+        return;
+      }
+      std::this_thread::sleep_for(50ms);
+    }
+    ADD_FAILURE() << "Couldn't delete " << root << ": " << ec.message();
+  }
+
   void TearDown() override {
     plugins::cancel_task();
     plugins::reset_script_runner_for_testing();
@@ -297,7 +315,7 @@ protected:
     client_commands::set_foreground_program_for_testing(std::nullopt);
     client_commands::set_running_programs_for_testing(std::nullopt);
     client_commands::set_file_for_testing({});
-    fs::remove_all(root);
+    remove_root();
     BaseTest::TearDown();
   }
 
@@ -491,6 +509,8 @@ INSTANTIATE_TEST_SUITE_P(
     invalid_manifest_t {"OrderNotInteger", R"({"id":"p","order":1.5})", "'order' must be an integer"},
     invalid_manifest_t {"ElevatedNotBoolean", R"({"id":"p","elevated":"yes"})", "'elevated' must be a boolean"},
     invalid_manifest_t {"ManagesDisplayNotBoolean", R"({"id":"p","manages_display":1})", "'manages_display' must be a boolean"},
+    invalid_manifest_t {"LaunchWaitTooLong", R"({"id":"p","launch_wait":76})", "'launch_wait' must be a whole number from 0 to 75"},
+    invalid_manifest_t {"LaunchWaitNotANumber", R"({"id":"p","launch_wait":"5"})", "'launch_wait' must be a whole number from 0 to 75"},
     invalid_manifest_t {"IdleOnlyNotBoolean", R"({"id":"p","idle_only":"yes"})", "'idle_only' must be a boolean"},
     invalid_manifest_t {"RestartAfterChangeNotBoolean", R"({"id":"p","restart_after_change":1})", "'restart_after_change' must be a boolean"},
     invalid_manifest_t {"UninstallWithSunshineNotBoolean", R"({"id":"p","uninstall_with_sunshine":"yes"})", "'uninstall_with_sunshine' must be a boolean"},
@@ -6070,3 +6090,205 @@ TEST_F(PluginsRestoreDisplaysTest, ReadsTheScriptFromTheManifest) {
   EXPECT_FALSE(plugins::parse_manifest({{"id", "x"}, {"scripts", {{"restore_displays", 1}}}}, builtin_dir / "inactive", true, error));
   EXPECT_FALSE(plugins::parse_manifest({{"id", "x"}, {"scripts", {{"restore_displays", "../restore.ps1"}}}}, builtin_dir / "inactive", true, error));
 }
+
+TEST_F(PluginsTest, LaunchArgsAreObjectsKeyedByPlugin) {
+  std::string error;
+  EXPECT_EQ(plugins::parse_launch_args("", error), json::object());
+  EXPECT_EQ(plugins::parse_launch_args(R"({"missing":{"game":"x"}})", error), json::parse(R"({"missing":{"game":"x"}})"));
+  EXPECT_TRUE(error.empty());
+
+  EXPECT_FALSE(plugins::parse_launch_args("{", error));
+  EXPECT_EQ(error, "Launch arguments must be a JSON object");
+  EXPECT_FALSE(plugins::parse_launch_args("[]", error));
+  EXPECT_FALSE(plugins::parse_launch_args(R"({"Not An ID":{}})", error));
+  EXPECT_EQ(error, "Launch arguments must be keyed by plugin ID");
+  EXPECT_FALSE(plugins::parse_launch_args(R"({"p":"x"})", error));
+  EXPECT_EQ(error, "Launch arguments for 'p' must be an object");
+  EXPECT_FALSE(plugins::parse_launch_args(std::string(plugins::MAX_LAUNCH_ARGS_SIZE + 1, ' '), error));
+  EXPECT_EQ(error, "Launch arguments are longer than 8192 bytes");
+}
+
+TEST_F(PluginsTest, TheFirstPluginWithALaunchScriptAndArgsRunsInPlaceOfTheApp) {
+  write_plugin(builtin_dir, "plain", {{"id", "plain"}, {"order", 1}, {"scripts", {{"do", "do.ps1"}}}});
+  write_plugin(builtin_dir, "first", {{"id", "first"}, {"order", 2}, {"elevated", true}, {"scripts", {{"launch", "launch.ps1"}}}});
+  write_plugin(builtin_dir, "second", {{"id", "second"}, {"order", 3}, {"launch_wait", 20}, {"scripts", {{"launch", "launch.ps1"}}}});
+  write_plugin(builtin_dir, "off", {{"id", "off"}, {"order", 0}, {"scripts", {{"launch", "launch.ps1"}}}});
+  write_text(state_file, R"({"plugins":{
+    "plain":{"installed":true,"active":true},
+    "first":{"installed":true,"active":true,"clients":{"phone":{"active":false}}},
+    "second":{"installed":true,"active":true},
+    "off":{"installed":true,"active":false}
+  }})");
+  plugins::load(paths());
+
+  const auto args = json::parse(R"({"off":{},"plain":{},"first":{"game":"Pok\u00e9mon"},"second":{},"missing":{}})");
+  EXPECT_EQ(plugins::launch_args_plugins(args, {}, ""), (std::vector<std::string> {"plain", "first", "second"}));
+  EXPECT_EQ(plugins::launch_args_plugins(args, {"plain"}, "phone"), (std::vector<std::string> {"second"}));
+
+  const auto launch = plugins::launch_command(args, {}, nullptr, "");
+  ASSERT_TRUE(launch);
+  const auto &cmd = launch->cmd;
+  EXPECT_EQ(cmd.plugin, "first");
+  EXPECT_TRUE(cmd.elevated);
+  EXPECT_NE(cmd.do_cmd.find("launch.ps1"), std::string::npos);
+  EXPECT_FALSE(cmd.log_file.empty());
+  EXPECT_EQ(cmd.env.at("SUNSHINE_PLUGIN_ID"), "first");
+  EXPECT_EQ(cmd.env.at("SUNSHINE_PLUGIN_LAUNCH_ARGS"), R"({"game":"Pok\u00e9mon"})");
+
+  EXPECT_EQ(plugins::launch_command(args, {"first"}, nullptr, "")->cmd.plugin, "second");
+
+  // Only a plugin with launch_wait gets a file to say it's ready with
+  EXPECT_TRUE(launch->ready_file.empty());
+  EXPECT_FALSE(cmd.env.contains("SUNSHINE_PLUGIN_READY_FILE"));
+  const auto waits = plugins::launch_command(args, {"first"}, nullptr, "");
+  EXPECT_EQ(waits->wait, 20s);
+  EXPECT_EQ(waits->ready_file, data_dir / "second" / "launch" / "ready");
+  EXPECT_FALSE(waits->cmd.env.at("SUNSHINE_PLUGIN_READY_FILE").empty());
+
+  EXPECT_FALSE(plugins::launch_command(json::parse(R"({"plain":{}})"), {}, nullptr, ""));
+  EXPECT_FALSE(plugins::launch_command(json::object(), {}, nullptr, ""));
+  EXPECT_TRUE(plugins::launch_args_env(args, "unknown").empty());
+}
+
+TEST_F(PluginsTest, ALaunchScriptMakesAPluginPerStream) {
+  const auto dir = write_plugin(builtin_dir, "p", {{"id", "p"}, {"scripts", {{"launch", "launch.ps1"}}}});
+  std::string error;
+  const auto manifest = plugins::parse_manifest(json::parse(R"({"id":"p","scripts":{"launch":"launch.ps1"}})"), dir, true, error);
+  ASSERT_TRUE(manifest) << error;
+  EXPECT_EQ(manifest->scripts.launch, "launch.ps1");
+  EXPECT_TRUE(plugins::per_stream(*manifest));
+}
+
+#ifdef _WIN32
+TEST_F(PluginsTest, TheAppEndsWhenTheLaunchScriptDoes) {
+  const auto dir = write_plugin(builtin_dir, "p", {{"id", "p"}, {"scripts", {{"do", "do.ps1"}, {"undo", "undo.ps1"}, {"launch", "launch.ps1"}}}});
+  const auto out = (root / "out.txt").string();
+  for (const std::string name : {"do", "undo", "launch"}) {
+    write_text(dir / (name + ".ps1"), "Add-Content -LiteralPath '" + out + "' -Value ('" + name + " ' + $env:SUNSHINE_PLUGIN_LAUNCH_ARGS)\n");
+  }
+  write_text(state_file, R"({"plugins":{"p":{"installed":true,"active":true}}})");
+  plugins::load(paths());
+
+  proc::ctx_t ctx {};
+  ctx.name = "Desktop";
+  ctx.id = "1";
+  ctx.output = "null";
+  ctx.auto_detach = true;  // The script exits within seconds, which mustn't count as detaching
+  ctx.prep_cmds = plugins::prep_cmds({});
+  std::vector<proc::ctx_t> apps {ctx};
+  proc::proc_t process {boost::this_process::environment(), std::move(apps)};
+
+  auto session = std::make_shared<rtsp_stream::launch_session_t>();
+  session->launch_args = json::parse(R"({"p":{"game":"x"}})");
+  ASSERT_EQ(process.execute(1, session), 0);
+  EXPECT_EQ(process.launch_args(), session->launch_args);
+  EXPECT_EQ(process.launch_args_plugins(), std::vector<std::string> {"p"});
+
+  for (int i = 0; i < 300 && process.running() != 0; ++i) {
+    std::this_thread::sleep_for(100ms);
+  }
+  EXPECT_EQ(process.running(), 0);
+  EXPECT_TRUE(process.launch_args().empty());
+  EXPECT_TRUE(process.launch_args_plugins().empty());
+
+  std::ifstream file {out};
+  std::vector<std::string> lines;
+  for (std::string line; std::getline(file, line);) {
+    lines.push_back(line);
+  }
+  EXPECT_EQ(lines, (std::vector<std::string> {R"(do {"game":"x"})", R"(launch {"game":"x"})", R"(undo {"game":"x"})"}));
+
+  // Without arguments the app runs as usual, here the desktop, which doesn't end by itself
+  session->launch_args = json::object();
+  ASSERT_EQ(process.execute(1, session), 0);
+  EXPECT_EQ(process.running(), 1);
+  process.terminate();
+}
+
+/**
+ * @brief Launch an app in whose place a plugin's launch script runs.
+ */
+class PluginsLaunchWaitTest: public PluginsTest {
+protected:
+  /**
+   * @brief Launch with a launch script the stream waits for.
+   *
+   * @param script PowerShell code of the script.
+   * @param wait The manifest's `launch_wait`.
+   * @return What proc_t::execute() returned.
+   */
+  int launch(const std::string &script, int wait) {
+    const auto dir = write_plugin(builtin_dir, "p", {{"id", "p"}, {"launch_wait", wait}, {"scripts", {{"launch", "launch.ps1"}}}});
+    write_text(dir / "launch.ps1", script);
+    write_text(state_file, R"({"plugins":{"p":{"installed":true,"active":true}}})");
+    // Left from an earlier launch
+    write_text(data_dir / "p" / "launch" / "ready", "");
+    plugins::load(paths());
+
+    proc::ctx_t ctx {};
+    ctx.name = "Desktop";
+    ctx.id = "1";
+    ctx.output = "null";
+    ctx.exit_timeout = 5s;
+    std::vector<proc::ctx_t> apps {ctx};
+    process = std::make_unique<proc::proc_t>(boost::this_process::environment(), std::move(apps));
+    auto session = std::make_shared<rtsp_stream::launch_session_t>();
+    session->launch_args = json::parse(R"({"p":{}})");
+    const auto started = std::chrono::steady_clock::now();
+    const int result = process->execute(1, session);
+    took = std::chrono::steady_clock::now() - started;
+    return result;
+  }
+
+  void TearDown() override {
+    if (process) {
+      process->terminate();
+    }
+    PluginsTest::TearDown();
+  }
+
+  std::unique_ptr<proc::proc_t> process;  ///< The process manager under test.
+  std::chrono::steady_clock::duration took {};  ///< How long the launch took.
+};
+
+TEST_F(PluginsLaunchWaitTest, WaitsUntilTheScriptIsReady) {
+  ASSERT_EQ(launch("Start-Sleep -Seconds 2\nSet-Content -LiteralPath $env:SUNSHINE_PLUGIN_READY_FILE -Value ''\nStart-Sleep -Seconds 60\n", 40), 0);
+  EXPECT_GE(took, 2s);
+  EXPECT_LT(took, 35s);
+  EXPECT_EQ(process->running(), 1);
+}
+
+TEST_F(PluginsLaunchWaitTest, TheScriptHasNoConsoleWindow) {
+  ASSERT_EQ(launch("$k = Add-Type -PassThru -Name K -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern System.IntPtr GetConsoleWindow();'\n"
+                   "Set-Content -LiteralPath (Join-Path $env:SUNSHINE_PLUGIN_DATA_DIR 'window.txt') -Value ([long] $k::GetConsoleWindow())\n"
+                   "Set-Content -LiteralPath $env:SUNSHINE_PLUGIN_READY_FILE -Value ''\nStart-Sleep -Seconds 60\n",
+                   40),
+            0);
+  std::ifstream file {data_dir / "p" / "window.txt"};
+  long long window = -1;
+  file >> window;
+  EXPECT_EQ(window, 0);
+
+  // With no window to ask, quitting doesn't wait for the app's exit timeout
+  const auto started = std::chrono::steady_clock::now();
+  process->terminate();
+  EXPECT_LT(std::chrono::steady_clock::now() - started, 4s);
+}
+
+TEST_F(PluginsLaunchWaitTest, StartsAnywayWhenTheScriptTakesTooLong) {
+  ASSERT_EQ(launch("Start-Sleep -Seconds 60\n", 1), 0);
+  EXPECT_GE(took, 1s);
+  EXPECT_EQ(process->running(), 1);
+}
+
+TEST_F(PluginsLaunchWaitTest, FailsWhenTheScriptDoes) {
+  EXPECT_EQ(launch("exit 3\n", 40), -1);
+  EXPECT_LT(took, 35s);
+  EXPECT_EQ(process->running(), 0);
+}
+
+TEST_F(PluginsLaunchWaitTest, AScriptThatIsAlreadyDoneIsNotAFailure) {
+  EXPECT_EQ(launch("exit 0\n", 40), 0);
+  EXPECT_LT(took, 35s);
+}
+#endif
