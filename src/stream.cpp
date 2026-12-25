@@ -1614,8 +1614,9 @@ namespace stream {
         })
       }
 
-      // Don't break until any pending sessions either expire or connect
-      if (proc::proc.running() == 0 && !has_session_awaiting_peer) {
+      // Don't break until any pending sessions either expire or connect. The app's Undo commands run once the
+      // sessions have ended, in session::join(), so that the clients don't wait for them or see them run.
+      if (proc::proc.ended() && !has_session_awaiting_peer) {
         BOOST_LOG(info) << "Process terminated"sv;
         break;
       }
@@ -2855,6 +2856,7 @@ namespace stream {
       // If this is the last session, invoke the platform callbacks
       if (--running_sessions == 0) {
         bool revert_display_config {config::video.dd.config_revert_on_disconnect};
+        // Runs the Undo commands of an app that ended by itself
         if (proc::proc.running()) {
           // The last client left the app running
           proc::proc.disconnect();

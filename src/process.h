@@ -170,9 +170,27 @@ namespace proc {
     void drop_connection();
 
     /**
+     * @brief Get the running app, and clean up after one that ended by itself.
+     *
+     * The cleanup runs the app's Undo commands, which can take seconds.
+     *
      * @return `_app_id` if a process is running, otherwise returns `0`
      */
     int running();
+
+    /**
+     * @brief Check whether no app is running, without cleaning up after one that ended.
+     *
+     * Lets the clients of an app that ended leave before running() does the cleanup.
+     *
+     * @return `true` when no app is running.
+     */
+    bool ended();
+
+    /**
+     * @brief Wait until the cleanup after an app, if another thread is doing it, has finished.
+     */
+    void wait_for_cleanup() const;
 
     ~proc_t();
 
@@ -260,6 +278,13 @@ namespace proc {
 
     // The first plugin command that failed while starting or ending the app; terminate() reports it
     std::optional<cmd_t> _failed_plugin_cmd;
+
+    /**
+     * @brief Get the running app, without cleaning up after one that ended.
+     *
+     * @return `_app_id` if a process is running, otherwise returns `0`
+     */
+    int running_app();
 
     /**
      * @brief Point the client environment variables at a launch session's client.

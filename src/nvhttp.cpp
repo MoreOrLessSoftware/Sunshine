@@ -1512,6 +1512,8 @@ namespace nvhttp {
 
     auto appid = util::from_view(get_arg(args, "appid"));
 
+    // The Undo commands of the app before may still be running, since its clients leave before that
+    proc::proc.wait_for_cleanup();
     auto current_appid = proc::proc.running();
     if (current_appid > 0) {
       tree.put("root.resume", 0);

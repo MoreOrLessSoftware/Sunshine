@@ -7,10 +7,15 @@
 
 // standard includes
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <future>
 #include <memory>
+#include <string>
+#include <thread>
+#include <vector>
 
 // lib includes
 #include <boost/algorithm/string/trim.hpp>
@@ -319,6 +324,7 @@ namespace {
       file.string()
     );
   }
+  constexpr auto SHORT_APP_CMD = "cmd /c ping -n 3 127.0.0.1 >nul";  ///< An app that ends by itself after two seconds.
   constexpr auto ECHO_CLIENT_CMD = "cmd /c echo client=%SUNSHINE_CLIENT_NAME%";  ///< Prints the client name variable.
   constexpr auto ECHO_EXTRA_CMD = "cmd /c echo extra=%SUNSHINE_TEST_EXTRA%";  ///< Prints a variable set on the command only.
 #else
@@ -358,6 +364,7 @@ namespace {
       file.string()
     );
   }
+  constexpr auto SHORT_APP_CMD = "sleep 2";  ///< An app that ends by itself after two seconds.
   constexpr auto ECHO_CLIENT_CMD = "sh -c \"echo client=$SUNSHINE_CLIENT_NAME\"";  ///< Prints the client name variable.
   constexpr auto ECHO_EXTRA_CMD = "sh -c \"echo extra=$SUNSHINE_TEST_EXTRA\"";  ///< Prints a variable set on the command only.
 #endif
@@ -459,12 +466,14 @@ protected:
    *
    * @param prep_cmds Commands run on app start/stop.
    * @param connect_cmds Commands run on client resume/leave.
+   * @param app_cmd Command line of the app, or empty for a desktop app.
    * @return What proc_t::execute() returned.
    */
-  int try_launch(std::vector<proc::cmd_t> prep_cmds, std::vector<proc::cmd_t> connect_cmds = {}) {
+  int try_launch(std::vector<proc::cmd_t> prep_cmds, std::vector<proc::cmd_t> connect_cmds = {}, const std::string &app_cmd = {}) {
     proc::ctx_t ctx {};
     ctx.name = "Desktop";
     ctx.id = "1";
+    ctx.cmd = app_cmd;
     ctx.output = output_file.string();
     ctx.prep_cmds = std::move(prep_cmds);
     ctx.connect_cmds = std::move(connect_cmds);
@@ -606,6 +615,33 @@ TEST_F(ProcessConnectCmdTest, LeaveAfterQuitRunsNoUndo) {
   process->drop_connection();
   process->disconnect();
   EXPECT_TRUE(take_output().empty());
+}
+
+TEST_F(ProcessConnectCmdTest, AnAppThatEndedIsCleanedUpAfterItsClientsLeft) {
+  ASSERT_EQ(0, try_launch({proc::cmd_t {echo_cmd("app-do"), echo_cmd("app-undo"), false}}, {}, SHORT_APP_CMD));
+  EXPECT_EQ(process->running(), 1);
+  EXPECT_FALSE(process->ended());
+
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds {30};
+  while (!process->ended() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds {50});
+  }
+  ASSERT_TRUE(process->ended());
+  EXPECT_EQ(take_output(), (std::vector<std::string> {"app-do"}));
+
+  // However many threads notice, the Undo commands run once
+  std::vector<std::future<int>> callers;
+  for (int i = 0; i < 4; ++i) {
+    callers.push_back(std::async(std::launch::async, [this] {
+      return process->running();
+    }));
+  }
+  for (auto &caller : callers) {
+    EXPECT_EQ(caller.get(), 0);
+  }
+  process->wait_for_cleanup();
+  EXPECT_TRUE(process->ended());
+  EXPECT_EQ(take_output(), (std::vector<std::string> {"app-undo"}));
 }
 
 TEST_F(ProcessConnectCmdTest, FailedConnectSkipsTheRestAndUndoesWhatRan) {

@@ -11,6 +11,7 @@
 #include <format>
 #include <fstream>
 #include <future>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -57,6 +58,20 @@ namespace proc {
   namespace pt = boost::property_tree;
 
   proc_t proc;  ///< Global process registry used to track and terminate child processes.
+
+  namespace {
+    /**
+     * @brief Get the lock held while an app is ended and its Undo commands run.
+     *
+     * Several threads may notice that the app ended. It isn't a member because proc_t is movable.
+     *
+     * @return The lock, which running() holds when it calls terminate().
+     */
+    std::recursive_mutex &cleanup_mutex() {
+      static std::recursive_mutex mutex;
+      return mutex;
+    }
+  }  // namespace
 
   /**
    * @brief RAII helper that runs shutdown cleanup when destroyed.
@@ -683,7 +698,7 @@ namespace proc {
     _connect_cmds_in_effect = 0;
   }
 
-  int proc_t::running() {
+  int proc_t::running_app() {
 #ifndef _WIN32
     // On POSIX OSes, we must periodically wait for our children to avoid
     // them becoming zombies. This must be synchronized carefully with
@@ -709,8 +724,29 @@ namespace proc {
       return _app_id;
     }
 
+    return 0;
+  }
+
+  bool proc_t::ended() {
+    return running_app() == 0;
+  }
+
+  void proc_t::wait_for_cleanup() const {
+    std::scoped_lock lock {cleanup_mutex()};
+  }
+
+  int proc_t::running() {
+    if (const int app_id = running_app(); app_id != 0) {
+      return app_id;
+    }
+
     // Perform cleanup actions now if needed
     if (_process) {
+      std::scoped_lock lock {cleanup_mutex()};
+      // Another thread may have cleaned up in the meantime, and another app may have started since
+      if (const int app_id = running_app(); app_id != 0 || !_process) {
+        return app_id;
+      }
       BOOST_LOG(info) << "App exited with code ["sv << _process.native_exit_code() << ']';
       terminate();
     }
@@ -719,6 +755,8 @@ namespace proc {
   }
 
   void proc_t::terminate() {
+    std::scoped_lock lock {cleanup_mutex()};
+
     input::terminate_gamepads();
     placebo = false;
     terminate_process_group(_process, _process_group, _app.exit_timeout);
