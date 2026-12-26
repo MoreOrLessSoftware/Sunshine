@@ -1,6 +1,8 @@
 using System;
 using System.Diagnostics;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using Playnite.SDK.Models;
 using SunshineLaunch;
 using Xunit;
@@ -152,6 +154,76 @@ public class GameCloserTests
                     Assert.InRange(watch.ElapsedMilliseconds, 500, 2500);
                 }
             }
+        }
+        finally
+        {
+            Directory.Delete(folder, true);
+        }
+    }
+}
+
+public class GameListTests
+{
+    private static readonly Guid Racing = Guid.NewGuid();
+    private static readonly Guid Cozy = Guid.NewGuid();
+    private static readonly Guid Switch = Guid.NewGuid();
+    private static readonly Dictionary<Guid, string> Names = new Dictionary<Guid, string> { { Racing, "Racing" }, { Cozy, "cozy\n" }, { Guid.Empty, " " }, { Switch, "Nintendo Switch" } };
+
+    [Fact]
+    public void ListsInstalledGamesThatAreNotHidden()
+    {
+        var played = new DateTime(2026, 12, 25, 12, 0, 0, DateTimeKind.Utc);
+        var tinykin = new Game("Tinykin")
+        {
+            IsInstalled = true,
+            Favorite = true,
+            LastActivity = played.ToLocalTime(),
+            // The last one was deleted
+            CategoryIds = new List<Guid> { Racing, Cozy, Guid.Empty, Guid.NewGuid() },
+            PlatformIds = new List<Guid> { Switch }
+        };
+        var plain = new Game("Plain") { IsInstalled = true };
+        var games = GameList.Build(new[]
+        {
+            plain, new Game("Hidden") { IsInstalled = true, Hidden = true }, new Game("Owned"), new Game(" ") { IsInstalled = true }, tinykin
+        }, Names);
+
+        Assert.Equal(new[] { tinykin.Id.ToString(), plain.Id.ToString() }, games.Select(g => g.Id));
+        Assert.Equal("Tinykin", games[0].Name);
+        Assert.Equal(new[] { "cozy", "Nintendo Switch", "Racing" }, games[0].Categories);
+        Assert.True(games[0].Favorite);
+        Assert.Equal(new DateTimeOffset(played).ToUnixTimeSeconds(), games[0].LastPlayed);
+        Assert.Empty(games[1].Categories);
+        Assert.False(games[1].Favorite);
+        Assert.Equal(0, games[1].LastPlayed);
+    }
+
+    [Fact]
+    public void ListsNoMoreThanSunshineTakes()
+    {
+        Assert.Equal(10000, GameList.Build(Enumerable.Range(0, 10001).Select(i => new Game("Game " + i) { IsInstalled = true }), Names).Count);
+        Assert.Equal("", GameList.Clean(null));
+        Assert.Equal("a b", GameList.Clean("\ta\0b\r\n"));
+        Assert.Equal(new string('x', 512), GameList.Clean(new string('x', 600)));
+        // 4 bytes each, so the last one doesn't fit
+        Assert.Equal("x" + string.Concat(Enumerable.Repeat("\U0001F3AE", 127)), GameList.Clean("x" + string.Concat(Enumerable.Repeat("\U0001F3AE", 128))));
+    }
+
+    [Fact]
+    public void SavesOnlyChangesEvenWhileTheFileIsRead()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "SunshineLaunchTest-" + Guid.NewGuid());
+        var file = Path.Combine(folder, "data", "games.json");
+        try
+        {
+            Assert.True(GameList.Save(file, "Pok\u00e9mon"));
+            Assert.False(GameList.Save(file, "Pok\u00e9mon"));
+            var reader = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read);
+            var release = System.Threading.Tasks.Task.Delay(300).ContinueWith(_ => reader.Dispose());
+            Assert.True(GameList.Save(file, "new"));
+            release.Wait();
+            Assert.Equal("new", File.ReadAllText(file));
+            Assert.Single(Directory.GetFiles(Path.GetDirectoryName(file)));
         }
         finally
         {

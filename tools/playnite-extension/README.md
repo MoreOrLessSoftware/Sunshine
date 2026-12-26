@@ -1,6 +1,6 @@
 # Sunshine Launch for Playnite
 
-A Playnite 10 extension that lets Sunshine's Playnite plugin start a game and learn when it ends. Sunshine's plugin
+A Playnite 10 extension that lets Sunshine's Playnite plugin start a game, learn when it ends and list the games. Sunshine's plugin
 installs it.
 
 It serves the named pipe `Sunshine.Playnite` to programs of the same user, with one JSON object per line.
@@ -21,5 +21,15 @@ ignored in names. When several games match, installed ones win, then the most re
 | `{"type":"stopped","restoring":false}` | It ended, or for `stop`, there was nothing to close. `restoring` is true while Playnite turns HDR off after it. |
 | `{"type":"cancelled"}` | It didn't start. |
 | `{"type":"error","message":"..."}` | The request can't be carried out. |
+
+While Playnite is open, the extension also keeps `games.json` in its data folder
+(`ExtensionsData\6f0c1d1e-4a57-4c39-9a57-0f3f5b0f5a21`) up to date, so Sunshine can list the games without opening
+Playnite. It has the installed games that aren't hidden:
+
+```json
+{"games":[{"id":"...","name":"Tinykin","categories":["Finished","PC (Windows)"],"favorite":true,"lastPlayed":1798221678}]}
+```
+
+`id` is the Playnite ID, `categories` has the game's categories and platforms, and `lastPlayed` is in seconds since 1970, or 0 for never.
 
 Run `build.ps1` to test it and make `dist/SunshineLaunch.pext`.

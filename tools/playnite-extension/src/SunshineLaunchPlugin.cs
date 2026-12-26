@@ -10,7 +10,7 @@ using Playnite.SDK.Plugins;
 
 namespace SunshineLaunch
 {
-    /// <summary>Starts games for Sunshine's Playnite plugin and tells it when they end.</summary>
+    /// <summary>Starts games for Sunshine's Playnite plugin, tells it when they end and lists them for it.</summary>
     public class SunshineLaunchPlugin : GenericPlugin
     {
         private static readonly ILogger logger = LogManager.GetLogger();
@@ -29,6 +29,7 @@ namespace SunshineLaunch
         private readonly List<Connection> followers = new List<Connection>();
         private readonly Dictionary<Guid, Launch> launches = new Dictionary<Guid, Launch>();
         private readonly PipeServer server;
+        private GameListWriter list;
 
         public override Guid Id { get; } = Guid.Parse("6f0c1d1e-4a57-4c39-9a57-0f3f5b0f5a21");
 
@@ -41,11 +42,14 @@ namespace SunshineLaunch
         public override void OnApplicationStarted(OnApplicationStartedEventArgs args)
         {
             server.Start();
+            list = new GameListWriter(PlayniteApi, GetPluginUserDataPath());
+            list.Start();
         }
 
         public override void OnApplicationStopped(OnApplicationStoppedEventArgs args)
         {
             server.Dispose();
+            list?.Dispose();
         }
 
         public override void OnGameStarted(OnGameStartedEventArgs args)
