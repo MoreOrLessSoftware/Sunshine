@@ -385,6 +385,7 @@ protected:
     server->resource["^/plugins-import-test$"]["POST"] = confighttp::importPlugin;
     server->resource["^/plugins-check-updates-test$"]["POST"] = confighttp::checkPluginUpdates;
     server->resource["^/plugins-update-test$"]["POST"] = confighttp::updatePlugin;
+    server->resource["^/plugins-use-bundled-test$"]["POST"] = confighttp::useBundledPlugin;
     server->resource["^/plugins-rescan-test$"]["POST"] = confighttp::rescanPlugins;
     server->resource["^/plugins-action-test$"]["POST"] = confighttp::runPluginAction;
     server->resource["^/plugins-panel-test$"]["GET"] = confighttp::getPluginPanel;
@@ -2231,13 +2232,15 @@ protected:
     plugins::set_script_runner_for_testing([](const std::string &, bool, const std::map<std::string, std::string> &, const std::filesystem::path &, const std::filesystem::path &, std::stop_token) {
       return 0;
     });
-    plugins::load({plugins_root / "builtin", plugins_root / "custom", plugins_root / "data", plugins_root / "plugins.json"});
+    plugins::set_catalog_url_for_testing({});  // tests that use a catalog serve their own
+    plugins::load({plugins_root / "builtin", plugins_root / "custom", plugins_root / "data", plugins_root / "plugins.json", plugins_root / "updates"});
   }
 
   void TearDown() override {
     plugins::cancel_task();
     plugins::reset_script_runner_for_testing();
     plugins::reset_fetcher_for_testing();
+    plugins::reset_catalog_url_for_testing();
     plugins::load({});
     std::filesystem::remove_all(plugins_root);
     ConfigHttpTest::TearDown();
@@ -2282,7 +2285,7 @@ TEST_F(PluginsConfigHttpTest, GetPluginsListsPlugins) {
 }
 
 TEST_F(PluginsConfigHttpTest, PluginMutationsRejectUnauthenticatedRequests) {
-  for (const auto *path : {"/plugins-config-test", "/plugins-install-test", "/plugins-uninstall-test", "/plugins-action-test", "/plugins-import-test", "/plugins-update-test", "/plugins-check-updates-test"}) {
+  for (const auto *path : {"/plugins-config-test", "/plugins-install-test", "/plugins-uninstall-test", "/plugins-action-test", "/plugins-import-test", "/plugins-update-test", "/plugins-use-bundled-test", "/plugins-check-updates-test"}) {
     SimpleWeb::CaseInsensitiveMultimap headers;
     headers.emplace("Content-Type", "application/json");
     const auto response = client->request("POST", path, R"({"id":"p"})", headers);
@@ -2291,7 +2294,7 @@ TEST_F(PluginsConfigHttpTest, PluginMutationsRejectUnauthenticatedRequests) {
 }
 
 TEST_F(PluginsConfigHttpTest, PluginMutationsRejectCrossOriginRequestsWithoutCsrfToken) {
-  for (const auto *path : {"/plugins-config-test", "/plugins-install-test", "/plugins-uninstall-test", "/plugins-action-test", "/plugins-import-test", "/plugins-update-test", "/plugins-check-updates-test"}) {
+  for (const auto *path : {"/plugins-config-test", "/plugins-install-test", "/plugins-uninstall-test", "/plugins-action-test", "/plugins-import-test", "/plugins-update-test", "/plugins-use-bundled-test", "/plugins-check-updates-test"}) {
     SimpleWeb::CaseInsensitiveMultimap headers;
     headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
     headers.emplace("Origin", "https://example.invalid");
@@ -2303,7 +2306,7 @@ TEST_F(PluginsConfigHttpTest, PluginMutationsRejectCrossOriginRequestsWithoutCsr
 }
 
 TEST_F(PluginsConfigHttpTest, PluginMutationsRequireJsonContentType) {
-  for (const auto *path : {"/plugins-config-test", "/plugins-install-test", "/plugins-uninstall-test", "/plugins-action-test", "/plugins-import-test", "/plugins-update-test"}) {
+  for (const auto *path : {"/plugins-config-test", "/plugins-install-test", "/plugins-uninstall-test", "/plugins-action-test", "/plugins-import-test", "/plugins-update-test", "/plugins-use-bundled-test"}) {
     SimpleWeb::CaseInsensitiveMultimap headers;
     headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
     const auto response = client->request("POST", path, R"({"id":"p"})", headers);
@@ -2453,7 +2456,7 @@ TEST_F(PluginsConfigHttpTest, UpdatesAPluginFromItsFeed) {
   std::filesystem::create_directories(plugins_root / "custom" / "mine");
   std::ofstream(plugins_root / "custom" / "mine" / "plugin.json") << R"({"id": "mine", "version": "1.0.0"})";
   std::ofstream(plugins_root / "plugins.json") << R"({"plugins": {"mine": {"origin": "https://example.com/latest.json"}}})";
-  plugins::load({plugins_root / "builtin", plugins_root / "custom", plugins_root / "data", plugins_root / "plugins.json"});
+  plugins::load({plugins_root / "builtin", plugins_root / "custom", plugins_root / "data", plugins_root / "plugins.json", plugins_root / "updates"});
 
   const auto zip = test_utils::zip::make_zip({{"plugin.json", R"({"id": "mine", "version": "2.0.0"})"}});
   const auto feed = nlohmann::json {{"version", "2.0.0"}, {"url", "mine.zip"}, {"sha256", test_utils::zip::sha256_of(zip)}}.dump();
@@ -2488,6 +2491,41 @@ TEST_F(PluginsConfigHttpTest, UpdatesAPluginFromItsFeed) {
       EXPECT_EQ(plugin.at("version"), "2.0.0");
     }
   }
+}
+
+TEST_F(PluginsConfigHttpTest, UpdatesABundledPluginAndGoesBack) {
+  auto body = nlohmann::json::parse(send("GET", "/plugins-test")->content.string());
+  EXPECT_EQ(body.at("can_check_updates"), false);
+  EXPECT_EQ(body.at("updates_due"), false);
+
+  const auto zip = test_utils::zip::make_zip({{"plugin.json", R"({"id": "p", "version": "2.0.0"})"}});
+  const auto catalog = nlohmann::json {{"plugins", {{"p", {{"version", "2.0.0"}, {"url", "p.zip"}, {"sha256", test_utils::zip::sha256_of(zip)}}}}}}.dump();
+  plugins::set_fetcher_for_testing([&](const std::string &url, std::size_t, std::chrono::seconds, std::string &out, std::string &final_url, std::string &) {
+    out = url.ends_with(".zip") ? zip : catalog;
+    final_url = url;
+    return true;
+  });
+  plugins::set_catalog_url_for_testing("https://example.com/catalog.json");
+  body = nlohmann::json::parse(send("GET", "/plugins-test")->content.string());
+  EXPECT_EQ(body.at("can_check_updates"), true);
+
+  auto response = send("POST", "/plugins-check-updates-test", "");
+  ASSERT_EQ(response->status_code, "200 OK");
+  body = nlohmann::json::parse(response->content.string());
+  EXPECT_EQ(body.at("available"), 1);
+  EXPECT_EQ(body.at("catalog_error"), "");
+  EXPECT_EQ(nlohmann::json::parse(send("GET", "/plugins-test")->content.string()).at("updates_due"), false);
+
+  response = send("POST", "/plugins-update-test", R"({"id": "p"})");
+  ASSERT_EQ(response->status_code, "200 OK") << response->content.string();
+  EXPECT_EQ(plugins::list().at(0).at("version"), "2.0.0");
+
+  EXPECT_EQ(send("POST", "/plugins-use-bundled-test", "{}")->status_code, "400 Bad Request");
+  response = send("POST", "/plugins-use-bundled-test", R"({"id": "p"})");
+  ASSERT_EQ(response->status_code, "200 OK") << response->content.string();
+  EXPECT_EQ(nlohmann::json::parse(response->content.string()).at("id"), "p");
+  EXPECT_EQ(plugins::list().at(0).at("version"), "1.0.0");
+  EXPECT_EQ(send("POST", "/plugins-use-bundled-test", R"({"id": "p"})")->status_code, "400 Bad Request");
 }
 
 TEST_F(PluginsConfigHttpTest, ImportsFromAUrlBeforeAFolder) {

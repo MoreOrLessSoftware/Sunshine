@@ -27,6 +27,8 @@ branding_value(SUNSHINE_PUBLISHER_NAME BRANDING_PUBLISHER_NAME
         "The name of the publisher (not developer) of the application.")
 branding_value(SUNSHINE_GITHUB_REPO BRANDING_GITHUB_REPO
         "The project's GitHub repository, as owner/name. The update check reads its releases.")
+branding_value(SUNSHINE_PLUGIN_CATALOG_URL BRANDING_PLUGIN_CATALOG_URL
+        "The https:// address of the catalog the bundled plugins are updated from.")
 branding_value(SUNSHINE_PUBLISHER_WEBSITE BRANDING_WEBSITE_URL
         "The URL of the publisher's website.")
 branding_value(SUNSHINE_PUBLISHER_ISSUE_URL BRANDING_SUPPORT_URL

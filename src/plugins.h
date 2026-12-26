@@ -41,6 +41,15 @@ namespace plugins {
   inline constexpr std::chrono::seconds stream_script_timeout {30};
 
   /**
+   * @brief Level of plugin support in this version of Sunshine.
+   *
+   * Raise it with each release that adds something to manifests or script environments that plugins can depend on, and
+   * describe the level in the plugin guide. A plugin sets the level it needs as `requires_api` in its manifest, so an
+   * older Sunshine turns down an update that wouldn't work in it.
+   */
+  inline constexpr int PLUGIN_API = 1;
+
+  /**
    * @brief Value type of a plugin option.
    */
   enum class option_type_e {
@@ -250,6 +259,7 @@ namespace plugins {
     std::optional<panel_t> panel;  ///< Page shown on the plugin's card.
     std::filesystem::path dir;  ///< Directory containing the manifest.
     bool builtin;  ///< Whether the plugin ships with Sunshine.
+    std::string bundled_version;  ///< Version that ships with Sunshine when this is a downloaded update of it, or empty.
   };
 
   /**
@@ -313,6 +323,7 @@ namespace plugins {
     std::filesystem::path custom_dir;  ///< Directory of user-provided plugins.
     std::filesystem::path data_dir;  ///< Directory for downloaded dependencies and logs.
     std::filesystem::path state_file;  ///< File storing the install, activation and option state.
+    std::filesystem::path updates_dir {};  ///< Directory of downloaded updates of bundled plugins, each in a folder named after its ID.
   };
 
   /**
@@ -361,15 +372,27 @@ namespace plugins {
   std::optional<manifest_t> parse_manifest(const nlohmann::json &json, const std::filesystem::path &dir, bool builtin, std::string &error);
 
   /**
+   * @brief Compare two versions such as `1.10.0` number by number.
+   *
+   * @param version Version to check.
+   * @param than Version to compare it with.
+   * @return `true` when `version` is the higher one. Missing numbers count as 0, and a version that isn't numbers
+   *         separated by dots is never higher or lower than another.
+   */
+  bool is_newer_version(std::string_view version, std::string_view than);
+
+  /**
    * @brief Find every valid plugin in the bundled and custom directories.
    *
-   * A custom plugin whose ID matches a bundled plugin is ignored.
+   * A custom plugin whose ID matches a bundled plugin is ignored. A downloaded update of a bundled plugin takes its
+   * place while its version is higher and this version of Sunshine supports it.
    *
    * @param builtin_dir Directory of bundled plugins.
    * @param custom_dir Directory of user-provided plugins.
+   * @param updates_dir Directory of downloaded updates of bundled plugins, or empty for none.
    * @return Plugins sorted by order, then ID.
    */
-  std::vector<manifest_t> discover(const std::filesystem::path &builtin_dir, const std::filesystem::path &custom_dir);
+  std::vector<manifest_t> discover(const std::filesystem::path &builtin_dir, const std::filesystem::path &custom_dir, const std::filesystem::path &updates_dir = {});
 
   /**
    * @brief Merge option values with the defaults declared by a manifest.
@@ -705,7 +728,8 @@ namespace plugins {
    *
    * Stops reinstalling updated plugins and waits for a running install or uninstall to finish first. An installed
    * plugin whose state has no installed version, as written before versions were recorded, is taken to have its
-   * current version installed, so it isn't reinstalled.
+   * current version installed, so it isn't reinstalled. Downloaded updates of bundled plugins that this version of
+   * Sunshine has caught up with are deleted.
    *
    * @param paths Locations to use.
    */
@@ -744,7 +768,7 @@ namespace plugins {
   /**
    * @brief Start reinstalling, in the background, the bundled plugins whose version changed since they were installed.
    *
-   * Sunshine calls it once at startup, since bundled plugins only change when Sunshine is updated. It also installs
+   * Sunshine calls it once at startup, for bundled plugins that changed with an update of Sunshine. It also installs
    * and activates each bundled plugin whose manifest sets `default_active` and that was never installed. The plugins
    * are installed one at a time, after any operation already running, and each is tried once; a failure is shown on
    * the plugin's page and the plugin waits to be reinstalled from the web UI. When install scripts can't run yet
@@ -823,32 +847,66 @@ namespace plugins {
    * @brief How a check for updates went.
    */
   struct update_summary_t {
-    int checked = 0;  ///< Custom plugins whose update feed was read, or tried.
-    int available = 0;  ///< Plugins whose feed has a different version than the one imported.
-    int failed = 0;  ///< Plugins whose feed couldn't be read.
+    int checked = 0;  ///< Plugins looked up in the catalog, and custom plugins whose update feed was read, or tried.
+    int available = 0;  ///< Plugins that can be updated.
+    int failed = 0;  ///< Custom plugins whose feed couldn't be read.
+    std::string catalog_error;  ///< Why the catalog of bundled plugins couldn't be read, or empty.
   };
 
   /**
-   * @brief Read the update feed of every custom plugin imported from a URL.
+   * @brief Look for updates of bundled plugins in the plugin catalog, and of custom plugins in the feed of each one
+   * imported from a URL.
    *
-   * The results show in `list()` until Sunshine restarts or the plugin is imported again. A plugin has an update when
-   * its feed's version differs from its own. Bundled plugins update with Sunshine and aren't checked.
+   * The results show in `list()` until Sunshine restarts or the plugin is updated. A bundled plugin has an update when
+   * the catalog's version is higher than its own and this version of Sunshine supports it. A custom plugin has one when
+   * its feed's version differs from its own.
    *
    * @return Counts of plugins checked, with updates and that couldn't be checked.
    */
   update_summary_t check_for_updates();
 
   /**
-   * @brief Import a custom plugin again from the update feed it was imported from, like `import_url()`.
+   * @brief Check whether any plugin has somewhere to get updates from.
    *
-   * Like any import with a new version, an installed plugin then needs a reinstall.
+   * @return `true` with a catalog for the bundled plugins, or a custom plugin that was imported from a URL.
+   */
+  bool can_check_for_updates();
+
+  /**
+   * @brief Check whether it's time to look for updates without being asked.
+   *
+   * @return `true` when `can_check_for_updates()`, and `check_for_updates()` hasn't run since Sunshine started or for a
+   *         day.
+   */
+  bool update_check_due();
+
+  /**
+   * @brief Download the latest version of a plugin.
+   *
+   * A custom plugin is imported again from the update feed it was imported from, like `import_url()`. An update of a
+   * bundled plugin comes from the plugin catalog. It's kept apart from the plugin that ships with Sunshine, takes its
+   * place, and goes away once Sunshine ships that version or a higher one, or with `use_bundled()`. Like any new
+   * version, an installed plugin then needs a reinstall.
    *
    * @param id Plugin ID.
    * @param error Receives the reason when the update fails.
-   * @return Outcome of the request: `result_e::invalid` for a bundled plugin, one imported from a folder, or a feed
-   * that now holds another plugin.
+   * @return Outcome of the request: `result_e::invalid` for a plugin with nowhere to get updates from or a download
+   * that can't be used, `result_e::unavailable` when a download failed, or `result_e::busy` for a bundled plugin while
+   * an app is running or another plugin operation is.
    */
   result_e update(const std::string &id, std::string &error);
+
+  /**
+   * @brief Go back from a downloaded update of a bundled plugin to the version that ships with Sunshine.
+   *
+   * An installed plugin then needs a reinstall.
+   *
+   * @param id Plugin ID.
+   * @param error Receives the reason when nothing changed.
+   * @return Outcome of the request: `result_e::invalid` when the plugin has no update to remove, or `result_e::busy`
+   * while an app is running or another plugin operation is.
+   */
+  result_e use_bundled(const std::string &id, std::string &error);
 
   /**
    * @brief Describe every plugin for the web UI.
@@ -1338,6 +1396,15 @@ namespace plugins {
   void set_stream_check(std::function<bool()> check);
 
   /**
+   * @brief Set the function that tells whether an app is running, streamed or paused.
+   *
+   * The scripts of a bundled plugin aren't replaced meanwhile, since quitting the app runs its undo script.
+   *
+   * @param check Function returning whether an app is running, or an empty function for never.
+   */
+  void set_app_check(std::function<bool()> check);
+
+  /**
    * @brief Set the function that restarts Sunshine.
    *
    * `reinstall_updated_builtins()` calls it once its installs are done when one succeeded for a plugin whose
@@ -1399,6 +1466,18 @@ namespace plugins {
    * @brief Restore the default check for a signed-in user.
    */
   void reset_session_check_for_testing();
+
+  /**
+   * @brief Replace the address of the plugin catalog.
+   *
+   * @param url Address of the catalog, or empty for none.
+   */
+  void set_catalog_url_for_testing(std::string url);
+
+  /**
+   * @brief Restore the address of the plugin catalog this Sunshine was built with.
+   */
+  void reset_catalog_url_for_testing();
 
   /**
    * @brief Replace the function `import_url()` downloads with.

@@ -120,6 +120,7 @@ the **Plugins** page reads the feed of every plugin imported from a URL, and a p
 | `id`          | Yes      | 1 to 64 lowercase letters, digits, `.`, `_` or `-`, starting with a letter or digit.                                |
 | `name`        | No       | Display name. Defaults to `id`.                                                                                     |
 | `version`     | No       | Shown in the web UI. When it changes, an installed plugin needs its install script to run again; see [Notes for coding agents](#notes-for-coding-agents). |
+| `requires_api` | No      | Level of plugin support the plugin needs, from 1; see [Plugin support levels](#plugin-support-levels). Defaults to 1. |
 | `summary`     | No       | One sentence shown on the plugin's card in the overview. Defaults to `description`.                                 |
 | `description` | No       | Shown in the web UI. A blank line (`\n\n`) starts a new paragraph.                                                  |
 | `author`      | No       | Shown in the web UI.                                                                                                |
@@ -159,6 +160,15 @@ Each option has an `id` (lowercase letters, digits and `_`, starting with a lett
 
 A choice option can list more values when the web UI shows it, such as the devices or files on this host, by naming a
 `choices_script` (a `.ps1` file directly inside the plugin folder). See [Listing choices](#listing-choices).
+
+### Plugin support levels
+
+Sunshine versions differ in what plugins can do. A plugin that uses something from a level above 1 sets that level as
+`requires_api`. A Sunshine with a lower level doesn't load it, and says that it needs a newer version.
+
+| Level | Adds |
+|-------|------|
+| 1     | Everything in this guide. |
 
 ## Listing choices
 When the web UI shows a choice option with a `choices_script`, Sunshine runs the script as the signed-in user,
@@ -529,7 +539,7 @@ If you are an AI coding agent writing a plugin, follow these as well as the refe
   running the old uninstall script first. Replace files in place rather than deleting folders that also hold settings
   or state, stop anything the plugin left running that holds its files, and remove a firewall rule or scheduled task
   before adding it again. If the new version no longer needs something an earlier one set up, remove it here.
-  Bundled plugins are reinstalled this way automatically when Sunshine starts after an update; custom plugins wait
-  for *Reinstall*.
+  Bundled plugins are reinstalled this way automatically when Sunshine starts after an update, or when they're updated
+  on the **Plugins** page; custom plugins wait for *Reinstall*.
 * Don't assume a command is on `PATH` or what the working directory is. Build paths from `$PSScriptRoot` and
   `$env:SUNSHINE_PLUGIN_DATA_DIR`.

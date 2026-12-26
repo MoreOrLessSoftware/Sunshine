@@ -373,12 +373,20 @@ namespace confighttp {
   void checkPluginUpdates(const resp_https_t &response, const req_https_t &request);
 
   /**
-   * @brief Import a custom plugin again from the URL it was imported from.
+   * @brief Download the latest version of a plugin.
    *
    * @param response HTTP response object to populate.
    * @param request HTTP request data from the client.
    */
   void updatePlugin(const resp_https_t &response, const req_https_t &request);
+
+  /**
+   * @brief Remove the downloaded update of a bundled plugin, going back to the version that ships with Sunshine.
+   *
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   */
+  void useBundledPlugin(const resp_https_t &response, const req_https_t &request);
 
   /**
    * @brief Return the guide to writing plugins, as Markdown.

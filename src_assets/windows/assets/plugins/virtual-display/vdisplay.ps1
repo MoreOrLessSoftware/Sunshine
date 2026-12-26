@@ -47,8 +47,10 @@ function Invoke-Vdisplay([string[]]$Arguments) {
     return $process.ExitCode
 }
 
-# The Display Manager plugin, which is bundled too, has the functions that turn displays on and make one primary.
-$displayHelpers = Join-Path $PSScriptRoot '..\display-manager\display.ps1'
+# The Display Manager plugin, which is bundled too, has the functions that turn displays on and make one primary. It's
+# next to the shared helpers: an updated copy of this plugin runs from another folder than the bundled plugins.
+$bundledPlugins = if ($env:SUNSHINE_PLUGIN_HELPERS) { Split-Path $env:SUNSHINE_PLUGIN_HELPERS } else { Split-Path $PSScriptRoot }
+$displayHelpers = Join-Path $bundledPlugins 'display-manager\display.ps1'
 
 # Returns every connected display, on or off, to compare with after the virtual display arrives. Needs the Display
 # Manager helpers in $displayHelpers.

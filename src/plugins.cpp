@@ -7,6 +7,7 @@
 #include <array>
 #include <atomic>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -103,7 +104,22 @@ namespace plugins {
     struct update_check_t {
       std::string version;  ///< Version in the plugin's update feed, or empty when it couldn't be read.
       std::string error;  ///< Why the feed couldn't be read.
+      bool needs_newer_sunshine = false;  ///< Whether that version needs a higher level of plugin support than `PLUGIN_API`.
     };
+
+    /**
+     * @brief Address of the catalog of bundled plugins' updates, or empty when they only update with Sunshine.
+     */
+#ifdef SUNSHINE_PLUGIN_CATALOG_URL
+    constexpr auto CATALOG_URL = SUNSHINE_PLUGIN_CATALOG_URL;
+#else
+    constexpr auto CATALOG_URL = "";
+#endif
+
+    /**
+     * @brief Time after a check for updates before another is due.
+     */
+    constexpr std::chrono::hours UPDATE_CHECK_INTERVAL {24};
 
     int run_script(const std::string &command, bool elevated, const std::map<std::string, std::string> &env, const fs::path &working_dir, const fs::path &log_file, std::stop_token stop);
     bool fetch_https(const std::string &url, std::size_t max_bytes, std::chrono::seconds timeout, std::string &body, std::string &final_url, std::string &error);
@@ -142,13 +158,16 @@ namespace plugins {
       std::function<void(const std::string &, const std::string &, const std::string &)> on_failure;  ///< Called when a background install fails.
       std::unordered_map<std::string, std::vector<std::string>> display_exclusions;  ///< Applications each plugin was turned off for when last activated.
       std::function<bool()> streaming;  ///< Whether a stream is running, for plugins that are `idle_only`.
+      std::function<bool()> app_running;  ///< Whether an app is running, streamed or paused.
       std::function<void()> on_restart;  ///< Restarts Sunshine after background installs that need it.
       std::jthread worker;  ///< Thread running the current install or uninstall.
       std::function<bool()> session_ready = default_session_ready;  ///< Whether install scripts can run yet.
       std::chrono::milliseconds session_poll = DEFAULT_SESSION_POLL;  ///< Time between checks of `session_ready`.
       std::jthread reinstaller;  ///< Thread started by `reinstall_updated_builtins()`.
       fetcher_t fetcher = fetch_https;  ///< Downloads plugins imported from a URL.
+      std::string catalog_url = CATALOG_URL;  ///< Address of the plugin catalog, or empty for none.
       std::unordered_map<std::string, update_check_t> updates;  ///< Last check for updates keyed by plugin ID.
+      std::optional<std::chrono::steady_clock::time_point> updates_checked;  ///< When updates were last checked for.
       std::chrono::milliseconds choices_timeout = DEFAULT_CHOICES_TIMEOUT;  ///< How long `list_choices()` lets a choices script run.
       std::chrono::milliseconds restore_timeout = RESTORE_DISPLAYS_TIMEOUT;  ///< How long each restore displays script may run.
     };
@@ -859,24 +878,41 @@ namespace plugins {
      *
      * @param dir Plugin directory.
      * @param builtin Whether the plugin ships with Sunshine.
+     * @param error Receives the reason when the manifest can't be used.
+     * @return Parsed manifest, or `std::nullopt` when missing or invalid.
+     */
+    std::optional<manifest_t> load_manifest(const fs::path &dir, bool builtin, std::string &error) {
+      json node;
+      try {
+        std::ifstream in {dir / MANIFEST_FILE};
+        if (!in.is_open()) {
+          error = std::format("the folder has no {}", MANIFEST_FILE);
+          return std::nullopt;
+        }
+        node = json::parse(in);
+      } catch (const std::exception &e) {
+        error = std::format("couldn't read {}: {}", MANIFEST_FILE, e.what());
+        return std::nullopt;
+      }
+      return parse_manifest(node, dir, builtin, error);
+    }
+
+    /**
+     * @brief Read and parse the manifest in a plugin directory, logging why it can't be used.
+     *
+     * @param dir Plugin directory.
+     * @param builtin Whether the plugin ships with Sunshine.
      * @return Parsed manifest, or `std::nullopt` when missing or invalid.
      */
     std::optional<manifest_t> read_manifest(const fs::path &dir, bool builtin) {
       std::error_code ec;
-      const auto file = dir / MANIFEST_FILE;
-      if (!fs::is_regular_file(file, ec)) {
+      if (!fs::is_regular_file(dir / MANIFEST_FILE, ec)) {
         return std::nullopt;
       }
 
       std::string error;
-      try {
-        std::ifstream in(file);
-        const auto node = json::parse(in);
-        if (auto manifest = parse_manifest(node, dir, builtin, error)) {
-          return manifest;
-        }
-      } catch (const std::exception &e) {
-        error = e.what();
+      if (auto manifest = load_manifest(dir, builtin, error)) {
+        return manifest;
       }
       BOOST_LOG(warning) << "Ignoring plugin ["sv << path_to_utf8(dir) << "]: "sv << error;
       return std::nullopt;
@@ -1584,6 +1620,18 @@ namespace plugins {
       return std::nullopt;
     }
 
+    // First, so a plugin for a newer Sunshine isn't rejected for something else this one doesn't know
+    if (node.contains("requires_api")) {
+      if (!node["requires_api"].is_number_integer() || node["requires_api"].get<int>() < 1) {
+        error = "'requires_api' must be a whole number from 1";
+        return std::nullopt;
+      }
+      if (node["requires_api"].get<int>() > PLUGIN_API) {
+        error = "the plugin needs a newer version of Sunshine";
+        return std::nullopt;
+      }
+    }
+
     manifest_t manifest {};
     manifest.dir = dir;
     manifest.builtin = builtin;
@@ -1788,7 +1836,32 @@ namespace plugins {
     return manifest;
   }
 
-  std::vector<manifest_t> discover(const std::filesystem::path &builtin_dir, const std::filesystem::path &custom_dir) {
+  bool is_newer_version(std::string_view version, std::string_view than) {
+    const auto parse = [](std::string_view text) -> std::optional<std::vector<unsigned>> {
+      if (text.empty()) {
+        return std::nullopt;
+      }
+      std::vector<unsigned> numbers;
+      for (const auto part : std::views::split(text, '.')) {
+        const std::string_view digits {part.begin(), part.end()};
+        unsigned number = 0;
+        const auto [end, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), number);
+        if (ec != std::errc {} || end != digits.data() + digits.size()) {
+          return std::nullopt;
+        }
+        numbers.push_back(number);
+      }
+      while (!numbers.empty() && numbers.back() == 0) {
+        numbers.pop_back();
+      }
+      return numbers;
+    };
+    const auto a = parse(version);
+    const auto b = parse(than);
+    return a && b && *a > *b;
+  }
+
+  std::vector<manifest_t> discover(const std::filesystem::path &builtin_dir, const std::filesystem::path &custom_dir, const std::filesystem::path &updates_dir) {
     std::vector<manifest_t> manifests;
 
     for (const auto &[root, builtin] : {std::pair {builtin_dir, true}, std::pair {custom_dir, false}}) {
@@ -1815,6 +1888,13 @@ namespace plugins {
             })) {
           BOOST_LOG(warning) << "Ignoring plugin ["sv << path_to_utf8(dir) << "]: id '"sv << manifest->id << "' is already in use"sv;
           continue;
+        }
+        if (builtin && !updates_dir.empty()) {
+          auto update = read_manifest(fs::absolute(updates_dir / manifest->id, ec), true);
+          if (update && update->id == manifest->id && is_newer_version(update->version, manifest->version)) {
+            update->bundled_version = manifest->version;
+            manifest = std::move(update);
+          }
         }
         manifests.emplace_back(std::move(*manifest));
       }
@@ -2042,9 +2122,48 @@ namespace plugins {
       fs::path(SUNSHINE_ASSETS_DIR) / "plugins",
       appdata / "plugins",
       appdata / "plugin-data",
-      appdata / "plugins.json"
+      appdata / "plugins.json",
+      appdata / "plugin-updates"
     };
   }
+
+  namespace {
+    /**
+     * @brief Find every plugin in the registry's locations.
+     *
+     * @param paths Locations to search.
+     * @return Plugins sorted by order, then ID.
+     */
+    std::vector<manifest_t> discover(const paths_t &paths) {
+      return plugins::discover(paths.builtin_dir, paths.custom_dir, paths.updates_dir);
+    }
+
+    /**
+     * @brief Delete the downloaded updates of bundled plugins that Sunshine now ships in that version or a higher one.
+     * The caller must hold the registry mutex.
+     *
+     * An update this version of Sunshine can't read stays, since it can be for the newer one that was here before.
+     *
+     * @param reg Registry whose bundled plugins to look at.
+     */
+    void remove_old_updates(const registry_t &reg) {
+      if (reg.paths.updates_dir.empty()) {
+        return;
+      }
+      for (const auto &manifest : reg.manifests) {
+        if (!manifest.builtin || !manifest.bundled_version.empty()) {
+          continue;
+        }
+        const auto dir = reg.paths.updates_dir / manifest.id;
+        std::string error;
+        if (const auto update = load_manifest(dir, true, error); update && !is_newer_version(update->version, manifest.version)) {
+          BOOST_LOG(info) << "Removing the update of plugin ["sv << manifest.id << "] to version ["sv << update->version << "], since Sunshine comes with version ["sv << manifest.version << ']';
+          std::error_code ec;
+          fs::remove_all(dir, ec);
+        }
+      }
+    }
+  }  // namespace
 
   void load(const paths_t &paths) {
     stop_reinstaller();
@@ -2082,10 +2201,12 @@ namespace plugins {
     if (std::error_code ec; !paths.custom_dir.empty() && !fs::create_directories(paths.custom_dir, ec) && ec) {
       BOOST_LOG(warning) << "Couldn't create the custom plugins directory: "sv << ec.message();
     }
-    reg.manifests = discover(paths.builtin_dir, paths.custom_dir);
+    reg.manifests = discover(paths);
+    remove_old_updates(reg);
     reg.state = load_state(paths.state_file);
     reg.tasks.clear();
     reg.updates.clear();
+    reg.updates_checked.reset();
     reg.display_exclusions.clear();
 
     // State written before installed versions were recorded: take the current version to be the installed one,
@@ -2106,6 +2227,7 @@ namespace plugins {
       const bool active = state && state->active;
       const bool reinstall = state && needs_reinstall(manifest, *state);
       BOOST_LOG(info) << "Found plugin ["sv << manifest.id << ' ' << manifest.version << ']' << (active ? " (active)"sv : ""sv)
+                      << (manifest.bundled_version.empty() ? std::string {} : std::format(" (update of the bundled version {})", manifest.bundled_version))
                       << (reinstall ? std::format(" (installed version {}, needs a reinstall)", state->installed_version) : std::string {});
 
       // Repairs the access when something reset the data directory's permissions, such as another program's installer
@@ -2242,7 +2364,7 @@ namespace plugins {
   void rescan() {
     auto &reg = registry();
     std::scoped_lock lock {reg.mutex};
-    reg.manifests = discover(reg.paths.builtin_dir, reg.paths.custom_dir);
+    reg.manifests = discover(reg.paths);
   }
 
   namespace {
@@ -2359,20 +2481,7 @@ namespace plugins {
       std::scoped_lock lock {reg.mutex};
 
       std::error_code ec;
-      json node;
-      try {
-        std::ifstream in {source / MANIFEST_FILE};
-        if (!in.is_open()) {
-          error = std::format("the folder has no {}", MANIFEST_FILE);
-          return result_e::invalid;
-        }
-        node = json::parse(in);
-      } catch (const std::exception &e) {
-        error = std::format("couldn't read {}: {}", MANIFEST_FILE, e.what());
-        return result_e::invalid;
-      }
-
-      auto manifest = parse_manifest(node, source, false, error);
+      auto manifest = load_manifest(source, false, error);
       if (!manifest) {
         return result_e::invalid;
       }
@@ -2419,7 +2528,7 @@ namespace plugins {
 
       id = manifest->id;
       updated = existing != nullptr;
-      reg.manifests = discover(reg.paths.builtin_dir, reg.paths.custom_dir);
+      reg.manifests = discover(reg.paths);
       reg.updates.erase(id);  // what a check found no longer applies
       if (auto &state = reg.state[id]; state.origin != origin) {
         state.origin = origin;
@@ -2838,7 +2947,44 @@ namespace plugins {
       std::string version;  ///< Latest version of the plugin.
       std::string package_url;  ///< Absolute address of its zip file.
       std::string sha256;  ///< SHA-256 of the zip file, as lowercase hex.
+      int requires_api = 1;  ///< Level of plugin support it needs, see `PLUGIN_API`.
     };
+
+    /**
+     * @brief Check what an update feed, or a plugin's entry in the catalog, says.
+     *
+     * @param node Feed or entry.
+     * @param source What to call it in errors.
+     * @param base Address it came from, which the zip file's can be relative to.
+     * @param out Receives what it says.
+     * @param error Receives the reason when it can't be used.
+     * @return `true` when it has a version and the HTTPS address and checksum of a zip file.
+     */
+    bool parse_feed(const json &node, const std::string &source, const std::string &base, feed_t &out, std::string &error) {
+      std::string package_url;
+      try {
+        out.version = node.at("version").get<std::string>();
+        package_url = node.at("url").get<std::string>();
+        out.sha256 = boost::to_lower_copy(node.at("sha256").get<std::string>());
+        out.requires_api = node.value("requires_api", 1);
+      } catch (const std::exception &) {
+        error = std::format("{} isn't a plugin update feed: it needs \"version\", \"url\" and \"sha256\"", source);
+        return false;
+      }
+      if (out.version.empty() || out.sha256.size() != 64 || !std::ranges::all_of(out.sha256, [](const char c) {
+            return std::isxdigit(static_cast<unsigned char>(c));
+          })) {
+        error = std::format("{} needs a \"version\" and the zip file's SHA-256 as 64 hex digits in \"sha256\"", source);
+        return false;
+      }
+      const auto package = parse_url(package_url, base);
+      if (!package || !is_https(package.get())) {
+        error = std::format("the feed's \"url\" '{}' isn't an https:// address", package_url);
+        return false;
+      }
+      out.package_url = url_part(package.get(), CURLUPART_URL);
+      return true;
+    }
 
     /**
      * @brief Download and check an update feed.
@@ -2857,29 +3003,96 @@ namespace plugins {
         return result_e::unavailable;
       }
 
-      std::string package_url;
+      json node;
       try {
-        const auto node = json::parse(body);
-        out.version = node.at("version").get<std::string>();
-        package_url = node.at("url").get<std::string>();
-        out.sha256 = boost::to_lower_copy(node.at("sha256").get<std::string>());
+        node = json::parse(body);
       } catch (const std::exception &) {
-        error = std::format("{} isn't a plugin update feed: it needs \"version\", \"url\" and \"sha256\"", feed);
+        // Reported as a feed without what it needs
+      }
+      return parse_feed(node, feed, final_url, out, error) ? result_e::ok : result_e::invalid;
+    }
+
+    /**
+     * @brief Latest versions of the bundled plugins, keyed by plugin ID.
+     */
+    using catalog_t = std::map<std::string, feed_t>;
+
+    /**
+     * @brief Download and check the catalog of bundled plugins' updates.
+     *
+     * An entry that can't be used is logged and left out, so it doesn't hold back the other plugins' updates.
+     *
+     * @param fetch Function to download with.
+     * @param url Address of the catalog.
+     * @param timeout Longest the download may take.
+     * @param out Receives the plugins in the catalog.
+     * @param error Receives the reason when the catalog can't be used.
+     * @return `result_e::unavailable` when the download failed, or `result_e::invalid` when it isn't a catalog.
+     */
+    result_e read_catalog(const fetcher_t &fetch, const std::string &url, std::chrono::seconds timeout, catalog_t &out, std::string &error) {
+      std::string body;
+      std::string final_url;
+      if (!fetch(url, MAX_FEED_BYTES, timeout, body, final_url, error)) {
+        return result_e::unavailable;
+      }
+
+      json node;
+      try {
+        node = json::parse(body);
+      } catch (const std::exception &) {
+        // Reported as something other than a catalog
+      }
+      if (!node.is_object() || !node.contains("plugins") || !node["plugins"].is_object()) {
+        error = std::format("{} isn't a plugin catalog", url);
         return result_e::invalid;
       }
-      if (out.version.empty() || out.sha256.size() != 64 || !std::ranges::all_of(out.sha256, [](const char c) {
-            return std::isxdigit(static_cast<unsigned char>(c));
-          })) {
-        error = std::format("{} needs a \"version\" and the zip file's SHA-256 as 64 hex digits in \"sha256\"", feed);
-        return result_e::invalid;
+      for (const auto &[id, entry] : node["plugins"].items()) {
+        feed_t latest;
+        std::string reason;
+        if (parse_feed(entry, std::format("the entry for '{}'", id), final_url, latest, reason)) {
+          out[id] = std::move(latest);
+        } else {
+          BOOST_LOG(warning) << "Ignoring a plugin in the catalog ["sv << url << "]: "sv << reason;
+        }
       }
-      const auto package = parse_url(package_url, final_url);
-      if (!package || !is_https(package.get())) {
-        error = std::format("the feed's \"url\" '{}' isn't an https:// address", package_url);
-        return result_e::invalid;
-      }
-      out.package_url = url_part(package.get(), CURLUPART_URL);
       return result_e::ok;
+    }
+
+    /**
+     * @brief Download a plugin's zip file, check it and extract it.
+     *
+     * @param fetch Function to download with.
+     * @param data_dir Directory to extract into for the time being.
+     * @param latest Feed or catalog entry naming the zip file.
+     * @param use Called with the folder holding the plugin's `plugin.json`, which is deleted afterwards.
+     * @param error Receives the reason when the zip file can't be used.
+     * @return What `use` returned, `result_e::unavailable` when the download failed, or `result_e::invalid`.
+     */
+    result_e with_package(const fetcher_t &fetch, const fs::path &data_dir, const feed_t &latest, const std::function<result_e(const fs::path &root)> &use, std::string &error) {
+      std::string zip;
+      std::string final_url;
+      if (!fetch(latest.package_url, MAX_PACKAGE_BYTES, DOWNLOAD_TIMEOUT, zip, final_url, error)) {
+        return result_e::unavailable;
+      }
+      if (sha256_hex(zip) != latest.sha256) {
+        error = std::format("{} doesn't match the SHA-256 in the feed", latest.package_url);
+        return result_e::invalid;
+      }
+
+      static std::atomic<unsigned> downloads {0};
+      const auto staged = data_dir / std::format(".download-{}", ++downloads);
+      std::error_code ec;
+      fs::remove_all(staged, ec);
+      auto result = result_e::invalid;
+      if (!extract_zip(zip, staged, error)) {
+        error = std::format("{}: {}", latest.package_url, error);
+      } else if (const auto root = find_plugin_root(staged); !root) {
+        error = std::format("{} has no {} at its top level or in a single top-level folder", latest.package_url, MANIFEST_FILE);
+      } else {
+        result = use(*root);
+      }
+      fs::remove_all(staged, ec);
+      return result;
     }
 
     /**
@@ -2906,31 +3119,172 @@ namespace plugins {
       if (const auto result = read_feed(fetch, feed, DOWNLOAD_TIMEOUT, latest, error); result != result_e::ok) {
         return result;
       }
+      return with_package(fetch, data_dir, latest, [&](const fs::path &root) {
+        return import_from(root, feed, latest.version, expected_id, id, updated, error);
+      },
+                          error);
+    }
 
-      std::string zip;
-      std::string final_url;
-      if (!fetch(latest.package_url, MAX_PACKAGE_BYTES, DOWNLOAD_TIMEOUT, zip, final_url, error)) {
-        return result_e::unavailable;
+    /**
+     * @brief Check that a bundled plugin's scripts can be replaced now. The caller must hold the registry mutex.
+     *
+     * @param reg Registry to check.
+     * @param app_running Whether an app is running, asked for before taking the lock.
+     * @param error Receives the reason when they can't.
+     * @return `false` while an app or another plugin operation is running.
+     */
+    bool can_replace_scripts(const registry_t &reg, bool app_running, std::string &error) {
+      if (reg.task_running) {
+        error = "another plugin operation is still running";
+        return false;
       }
-      if (sha256_hex(zip) != latest.sha256) {
-        error = std::format("{} doesn't match the SHA-256 in the feed", latest.package_url);
+      if (app_running || (reg.streaming && reg.streaming())) {
+        error = "the plugin can't change while a stream or its app is running; quit the session first";
+        return false;
+      }
+      return true;
+    }
+
+    /**
+     * @brief Check whether an app is running, streamed or paused.
+     *
+     * @return `true` while one is.
+     */
+    bool app_running() {
+      auto &reg = registry();
+      std::function<bool()> check;
+      {
+        std::scoped_lock lock {reg.mutex};
+        check = reg.app_running;
+      }
+      // Without the lock: the app's own code calls the registry
+      return check && check();
+    }
+
+    /**
+     * @brief Put a downloaded update of a bundled plugin in place.
+     *
+     * @param source Folder holding the update's `plugin.json`.
+     * @param id ID the plugin must have.
+     * @param version Version it must have.
+     * @param error Receives the reason when the update is rejected.
+     * @return Outcome of the request.
+     */
+    result_e place_update(const fs::path &source, const std::string &id, const std::string &version, std::string &error) {
+      const bool running = app_running();
+      auto &reg = registry();
+      std::scoped_lock lock {reg.mutex};
+
+      const auto manifest = load_manifest(source, true, error);
+      if (!manifest) {
         return result_e::invalid;
       }
-
-      static std::atomic<unsigned> downloads {0};
-      const auto staged = data_dir / std::format(".download-{}", ++downloads);
-      std::error_code ec;
-      fs::remove_all(staged, ec);
-      auto result = result_e::invalid;
-      if (!extract_zip(zip, staged, error)) {
-        error = std::format("{}: {}", latest.package_url, error);
-      } else if (const auto root = find_plugin_root(staged); !root) {
-        error = std::format("{} has no {} at its top level or in a single top-level folder", latest.package_url, MANIFEST_FILE);
-      } else {
-        result = import_from(*root, feed, latest.version, expected_id, id, updated, error);
+      if (manifest->id != id || manifest->version != version) {
+        error = std::format("the catalog says it's '{}' version {}, but the download is '{}' version {}", id, version, manifest->id, manifest->version);
+        return result_e::invalid;
       }
+      if (!can_replace_scripts(reg, running, error)) {
+        return result_e::busy;
+      }
+
+      std::error_code ec;
+      const auto staged = reg.paths.data_dir / (".import-" + id);
+      const auto backup = reg.paths.data_dir / (".replaced-" + id);
       fs::remove_all(staged, ec);
-      return result;
+      fs::remove_all(backup, ec);
+      if (!copy_plugin_folder(source, staged, error) || !swap_plugin_folder(staged, reg.paths.updates_dir / id, backup, error)) {
+        fs::remove_all(staged, ec);
+        return result_e::invalid;
+      }
+      reg.manifests = discover(reg.paths);
+      BOOST_LOG(info) << "Plugin ["sv << id << "] updated to version ["sv << version << ']';
+      return result_e::ok;
+    }
+
+    /**
+     * @brief Update a bundled plugin from the plugin catalog.
+     *
+     * @param manifest The plugin, as it is now.
+     * @param error Receives the reason when the update fails.
+     * @return Outcome of the request.
+     */
+    result_e update_bundled(const manifest_t &manifest, std::string &error) {
+      const bool running = app_running();
+      fetcher_t fetch;
+      std::string url;
+      fs::path data_dir;
+      {
+        auto &reg = registry();
+        std::scoped_lock lock {reg.mutex};
+        fetch = reg.fetcher;
+        url = reg.paths.updates_dir.empty() ? std::string {} : reg.catalog_url;
+        data_dir = reg.paths.data_dir;
+        // Checked again once it's downloaded, but there's no need to download it first to say so
+        if (!url.empty() && !can_replace_scripts(reg, running, error)) {
+          return result_e::busy;
+        }
+      }
+
+      catalog_t catalog;
+      if (!url.empty()) {
+        if (const auto result = read_catalog(fetch, url, DOWNLOAD_TIMEOUT, catalog, error); result != result_e::ok) {
+          return result;
+        }
+      }
+      const auto it = catalog.find(manifest.id);
+      if (it == catalog.end()) {
+        error = std::format("'{}' is bundled with Sunshine, and updates with it", manifest.name);
+        return result_e::invalid;
+      }
+      const auto &latest = it->second;
+      if (!is_newer_version(latest.version, manifest.version)) {
+        error = std::format("'{}' is up to date", manifest.name);
+        return result_e::invalid;
+      }
+      if (latest.requires_api > PLUGIN_API) {
+        error = std::format("'{}' version {} needs a newer version of Sunshine", manifest.name, latest.version);
+        return result_e::invalid;
+      }
+      return with_package(fetch, data_dir, latest, [&](const fs::path &root) {
+        return place_update(root, manifest.id, latest.version, error);
+      },
+                          error);
+    }
+
+    /**
+     * @brief Tell whether a check found an update that can be installed.
+     *
+     * @param manifest The plugin, as it is now.
+     * @param check What the check found.
+     * @return `true` for a version other than a custom plugin's, or higher than a bundled one's.
+     */
+    bool has_update(const manifest_t &manifest, const update_check_t &check) {
+      if (check.version.empty() || check.needs_newer_sunshine) {
+        return false;
+      }
+      return manifest.builtin ? is_newer_version(check.version, manifest.version) : check.version != manifest.version;
+    }
+
+    /**
+     * @brief Tell whether a plugin was imported from an update feed. The caller must hold the registry mutex.
+     *
+     * @param reg Registry holding the plugin's state.
+     * @param manifest Plugin to check.
+     * @return The feed's address, or an empty string.
+     */
+    std::string feed_of(const registry_t &reg, const manifest_t &manifest) {
+      const auto *state = find_state(reg, manifest.id);
+      return !manifest.builtin && state && state->origin.starts_with("https://") ? state->origin : std::string {};
+    }
+
+    /**
+     * @brief Tell whether bundled plugins can be updated from a catalog. The caller must hold the registry mutex.
+     *
+     * @param reg Registry to check.
+     * @return `true` with a catalog, somewhere to put updates and a bundled plugin.
+     */
+    bool uses_catalog(const registry_t &reg) {
+      return !reg.catalog_url.empty() && !reg.paths.updates_dir.empty() && std::ranges::any_of(reg.manifests, &manifest_t::builtin);
     }
   }  // namespace
 
@@ -2968,19 +3322,29 @@ namespace plugins {
 
   update_summary_t check_for_updates() {
     fetcher_t fetch;
+    std::string catalog_url;
     std::vector<std::pair<std::string, std::string>> feeds;  // plugin ID and feed
     {
       auto &reg = registry();
       std::scoped_lock lock {reg.mutex};
       fetch = reg.fetcher;
+      reg.updates_checked = std::chrono::steady_clock::now();
+      if (uses_catalog(reg)) {
+        catalog_url = reg.catalog_url;
+      }
       for (const auto &manifest : reg.manifests) {
-        if (const auto *state = find_state(reg, manifest.id); !manifest.builtin && state && state->origin.starts_with("https://")) {
-          feeds.emplace_back(manifest.id, state->origin);
+        if (auto feed = feed_of(reg, manifest); !feed.empty()) {
+          feeds.emplace_back(manifest.id, std::move(feed));
         }
       }
     }
 
-    // Read every feed before taking the lock again, so streams don't wait on the network
+    // Read everything before taking the lock again, so streams don't wait on the network
+    update_summary_t summary;
+    catalog_t catalog;
+    if (!catalog_url.empty() && read_catalog(fetch, catalog_url, CHECK_TIMEOUT, catalog, summary.catalog_error) != result_e::ok) {
+      BOOST_LOG(warning) << "Couldn't check the bundled plugins for updates: "sv << summary.catalog_error;
+    }
     std::vector<std::pair<std::string, update_check_t>> results;
     for (const auto &[id, feed] : feeds) {
       feed_t latest;
@@ -2993,9 +3357,13 @@ namespace plugins {
       results.emplace_back(id, std::move(check));
     }
 
-    update_summary_t summary;
     auto &reg = registry();
     std::scoped_lock lock {reg.mutex};
+    for (const auto &manifest : reg.manifests) {
+      if (const auto it = catalog.find(manifest.id); manifest.builtin && it != catalog.end()) {
+        results.emplace_back(manifest.id, update_check_t {it->second.version, {}, it->second.requires_api > PLUGIN_API});
+      }
+    }
     for (auto &[id, check] : results) {
       const auto *manifest = find_manifest(reg, id);
       if (!manifest) {
@@ -3004,7 +3372,7 @@ namespace plugins {
       ++summary.checked;
       if (check.version.empty()) {
         ++summary.failed;
-      } else if (check.version != manifest->version) {
+      } else if (has_update(*manifest, check)) {
         ++summary.available;
         BOOST_LOG(info) << "Plugin ["sv << id << "] has an update from version ["sv << manifest->version << "] to ["sv << check.version << ']';
       }
@@ -3013,8 +3381,26 @@ namespace plugins {
     return summary;
   }
 
+  bool can_check_for_updates() {
+    auto &reg = registry();
+    std::scoped_lock lock {reg.mutex};
+    return uses_catalog(reg) || std::ranges::any_of(reg.manifests, [&reg](const manifest_t &manifest) {
+             return !feed_of(reg, manifest).empty();
+           });
+  }
+
+  bool update_check_due() {
+    if (!can_check_for_updates()) {
+      return false;
+    }
+    auto &reg = registry();
+    std::scoped_lock lock {reg.mutex};
+    return !reg.updates_checked || std::chrono::steady_clock::now() - *reg.updates_checked >= UPDATE_CHECK_INTERVAL;
+  }
+
   result_e update(const std::string &id, std::string &error) {
     std::string feed;
+    std::optional<manifest_t> bundled;
     {
       auto &reg = registry();
       std::scoped_lock lock {reg.mutex};
@@ -3024,20 +3410,52 @@ namespace plugins {
         return result_e::not_found;
       }
       if (manifest->builtin) {
-        error = std::format("'{}' is bundled with Sunshine, and updates with it", manifest->name);
-        return result_e::invalid;
-      }
-      const auto *state = find_state(reg, id);
-      if (!state || !state->origin.starts_with("https://")) {
+        bundled = *manifest;
+      } else if (feed = feed_of(reg, *manifest); feed.empty()) {
         error = std::format("'{}' wasn't imported from a URL; import it again from its folder to update it", manifest->name);
         return result_e::invalid;
       }
-      feed = state->origin;
+    }
+    if (bundled) {
+      return update_bundled(*bundled, error);
     }
 
     std::string imported;
     bool updated = false;
     return import_feed(feed, id, imported, updated, error);
+  }
+
+  result_e use_bundled(const std::string &id, std::string &error) {
+    const bool running = app_running();
+    auto &reg = registry();
+    std::scoped_lock lock {reg.mutex};
+    const auto *manifest = find_manifest(reg, id);
+    if (!manifest) {
+      error = std::format("plugin '{}' not found", id);
+      return result_e::not_found;
+    }
+    if (manifest->bundled_version.empty()) {
+      error = std::format("'{}' has no update to remove", manifest->name);
+      return result_e::invalid;
+    }
+    if (!can_replace_scripts(reg, running, error)) {
+      return result_e::busy;
+    }
+
+    // Moved away first, so a file in use leaves all of it in place rather than half
+    std::error_code ec;
+    const auto removed = reg.paths.data_dir / (".replaced-" + id);
+    fs::create_directories(reg.paths.data_dir, ec);
+    fs::remove_all(removed, ec);
+    fs::rename(manifest->dir, removed, ec);
+    if (ec) {
+      error = std::format("the plugin's current folder is in use: {}", ec.message());
+      return result_e::invalid;
+    }
+    fs::remove_all(removed, ec);
+    reg.manifests = discover(reg.paths);
+    BOOST_LOG(info) << "Plugin ["sv << id << "] went back to the bundled version"sv;
+    return result_e::ok;
   }
 
   result_e import_folder(const std::filesystem::path &source, std::string &id, bool &updated, std::string &error) {
@@ -3133,8 +3551,9 @@ namespace plugins {
       json update = nullptr;
       bool update_available = false;
       if (const auto update_it = reg.updates.find(manifest.id); update_it != reg.updates.end()) {
-        update = {{"version", update_it->second.version}, {"error", update_it->second.error}};
-        update_available = !update_it->second.version.empty() && update_it->second.version != manifest.version;
+        const auto &check = update_it->second;
+        update = {{"version", check.version}, {"error", check.error}, {"needs_newer_sunshine", check.needs_newer_sunshine}};
+        update_available = has_update(manifest, check);
       }
       json panel = nullptr;
       if (manifest.panel) {
@@ -3152,6 +3571,7 @@ namespace plugins {
         {"notice", manifest.notice},
         {"notice_url", manifest.notice_url},
         {"builtin", manifest.builtin},
+        {"bundled_version", manifest.bundled_version},
         {"elevated", manifest.elevated},
         {"manages_display", manifest.manages_display},
         {"idle_only", manifest.idle_only},
@@ -4862,6 +5282,12 @@ namespace plugins {
     reg.streaming = std::move(check);
   }
 
+  void set_app_check(std::function<bool()> check) {
+    auto &reg = registry();
+    std::scoped_lock lock {reg.mutex};
+    reg.app_running = std::move(check);
+  }
+
   void set_restart_callback(std::function<void()> callback) {
     auto &reg = registry();
     std::scoped_lock lock {reg.mutex};
@@ -4889,6 +5315,16 @@ namespace plugins {
 
   void reset_session_check_for_testing() {
     set_session_check_for_testing(default_session_ready, DEFAULT_SESSION_POLL);
+  }
+
+  void set_catalog_url_for_testing(std::string url) {
+    auto &reg = registry();
+    std::scoped_lock lock {reg.mutex};
+    reg.catalog_url = std::move(url);
+  }
+
+  void reset_catalog_url_for_testing() {
+    set_catalog_url_for_testing(CATALOG_URL);
   }
 
   void set_fetcher_for_testing(fetcher_t fetcher) {

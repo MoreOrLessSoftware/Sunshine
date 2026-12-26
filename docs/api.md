@@ -161,6 +161,9 @@ curl -u user:pass -H "X-CSRF-Token: your_token_here" \
 ## POST /api/plugins/update
 @copydoc confighttp::updatePlugin()
 
+## POST /api/plugins/use-bundled
+@copydoc confighttp::useBundledPlugin()
+
 ## GET /api/restore-displays
 @copydoc confighttp::restoreDisplays()
 

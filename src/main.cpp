@@ -470,6 +470,9 @@ int main(int argc, char *argv[]) {
   plugins::set_stream_check([]() {
     return rtsp_stream::session_count() > 0;
   });
+  plugins::set_app_check([]() {
+    return !proc::proc.ended();
+  });
   // A bundled plugin like xgpad that was updated at startup only takes effect after a restart
   plugins::set_restart_callback([]() {
     platf::restart();

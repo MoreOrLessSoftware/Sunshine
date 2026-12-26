@@ -16,17 +16,18 @@ properties, the log and the Windows installer, and the GitHub repository whose r
 
 Only the first two are required. Leave out a link, or set it to an empty string, to hide it.
 
-| Value                      | Used for                                                                             |
-|----------------------------|--------------------------------------------------------------------------------------|
-| `BRANDING_PUBLISHER_NAME`  | Company name in the program's properties, the installer and the log                  |
-| `BRANDING_GITHUB_REPO`     | `owner/name` of the project: its link, license, releases for the update check        |
-| `BRANDING_WEBSITE_URL`     | Website button in the web UI                                                         |
-| `BRANDING_SUPPORT_URL`     | Support link in the log and the installer; the project page when empty               |
-| `BRANDING_DOCS_URL`        | Documentation site built from `docs`; the files on GitHub are linked when empty      |
-| `BRANDING_DISCORD_URL`     | Discord button in the web UI                                                         |
-| `BRANDING_DISCUSSIONS_URL` | Discussions button in the web UI                                                     |
-| `BRANDING_UPSTREAM_NAME`   | Project credited as "Based on ..." in the web UI                                     |
-| `BRANDING_UPSTREAM_URL`    | Link for that credit                                                                 |
+| Value                         | Used for                                                                                |
+|-------------------------------|-----------------------------------------------------------------------------------------|
+| `BRANDING_PUBLISHER_NAME`     | Company name in the program's properties, the installer and the log                     |
+| `BRANDING_GITHUB_REPO`        | `owner/name` of the project: its link, license, releases for the update check           |
+| `BRANDING_PLUGIN_CATALOG_URL` | Catalog the bundled plugins are updated from; they only update with Sunshine when empty |
+| `BRANDING_WEBSITE_URL`        | Website button in the web UI                                                            |
+| `BRANDING_SUPPORT_URL`        | Support link in the log and the installer; the project page when empty                  |
+| `BRANDING_DOCS_URL`           | Documentation site built from `docs`; the files on GitHub are linked when empty         |
+| `BRANDING_DISCORD_URL`        | Discord button in the web UI                                                            |
+| `BRANDING_DISCUSSIONS_URL`    | Discussions button in the web UI                                                        |
+| `BRANDING_UPSTREAM_NAME`      | Project credited as "Based on ..." in the web UI                                        |
+| `BRANDING_UPSTREAM_URL`       | Link for that credit                                                                    |
 
 A single value can also be overridden with the CMake option of the same name, such as
 `-DSUNSHINE_PUBLISHER_NAME="My Name"`. See `cmake/prep/branding.cmake`.

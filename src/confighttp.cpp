@@ -2770,7 +2770,11 @@ namespace confighttp {
    * Each plugin includes `installed_version`, the version whose install script last succeeded, and
    * `needs_reinstall`, which is `true` when that differs from `version`. Such a plugin doesn't run for streams
    * until it's reinstalled with `/api/plugins/install`. A custom plugin's `origin` is the folder or update feed it was
-   * last imported from with `/api/plugins/import`, or empty.
+   * last imported from with `/api/plugins/import`, or empty. `bundled_version` is the version that ships with Sunshine
+   * when a bundled plugin runs from a downloaded update, or empty.
+   *
+   * `can_check_updates` tells whether `/api/plugins/check-updates` has anything to check, and `updates_due` whether the
+   * web UI should call it by itself, which it does at most once a day.
    *
    * @api_examples{/api/plugins| GET| null}
    */
@@ -2785,6 +2789,12 @@ namespace confighttp {
     output_tree["status"] = true;
     output_tree["plugins"] = plugins::list();
     output_tree["custom_dir"] = fs::absolute(plugins::current_paths().custom_dir).make_preferred().string();
+    output_tree["can_check_updates"] = plugins::can_check_for_updates();
+#ifdef SUNSHINE_DISABLE_UPDATE_CHECK
+    output_tree["updates_due"] = false;
+#else
+    output_tree["updates_due"] = plugins::update_check_due();
+#endif
     output_tree["guide_path"] = fs::absolute(plugins::guide_file()).make_preferred().string();
     send_response(response, output_tree);
   }
@@ -3574,11 +3584,13 @@ namespace confighttp {
   }
 
   /**
-   * @brief Read the update feed of every custom plugin imported from a URL, and return the plugins.
+   * @brief Read the catalog of bundled plugins and the update feed of every custom plugin imported from a URL, and
+   * return the plugins.
    *
-   * Each plugin that was checked has `update`, with the feed's `version` or the `error` that stopped it being read,
-   * and `update_available`, which is `true` when that version differs from the plugin's. The response also has
-   * `checked`, `available` and `failed` counts.
+   * Each plugin that was checked has `update`, with the latest `version` or the `error` that stopped the feed being
+   * read, and `needs_newer_sunshine` when that version doesn't work in this Sunshine. `update_available` is `true` when
+   * the plugin can be updated with `/api/plugins/update`. The response also has `checked`, `available` and `failed`
+   * counts, and `catalog_error` when the catalog couldn't be read.
    *
    * @api_examples{/api/plugins/check-updates| POST| null}
    */
@@ -3594,19 +3606,24 @@ namespace confighttp {
 
     print_req(request);
 
-    const auto summary = plugins::check_for_updates();
+    // On its own thread: the web UI checks as its page loads, and a slow network mustn't hold up the rest of the page
+    std::thread([response]() {
+      const auto summary = plugins::check_for_updates();
 
-    nlohmann::json output_tree;
-    output_tree["status"] = true;
-    output_tree["checked"] = summary.checked;
-    output_tree["available"] = summary.available;
-    output_tree["failed"] = summary.failed;
-    output_tree["plugins"] = plugins::list();
-    send_response(response, output_tree);
+      nlohmann::json output_tree;
+      output_tree["status"] = true;
+      output_tree["checked"] = summary.checked;
+      output_tree["available"] = summary.available;
+      output_tree["failed"] = summary.failed;
+      output_tree["catalog_error"] = summary.catalog_error;
+      output_tree["plugins"] = plugins::list();
+      send_response(response, output_tree);
+    }).detach();
   }
 
   /**
-   * @brief Import a custom plugin again from the update feed it was imported from.
+   * @brief Download the latest version of a plugin: a bundled one's from the plugin catalog, or a custom one's from the
+   * update feed it was imported from.
    * The body for the post request should be JSON serialized in the following format:
    * @code{.json}
    * {
@@ -3640,6 +3657,53 @@ namespace confighttp {
 
     std::string error;
     if (const auto result = plugins::update(*id, error); result != plugins::result_e::ok) {
+      send_plugin_error(response, request, result, error);
+      return;
+    }
+
+    proc::refresh(config::stream.file_apps);
+
+    nlohmann::json output_tree;
+    output_tree["status"] = true;
+    output_tree["id"] = *id;
+    send_response(response, output_tree);
+  }
+
+  /**
+   * @brief Remove the downloaded update of a bundled plugin, going back to the version that ships with Sunshine.
+   * The body for the post request should be JSON serialized in the following format:
+   * @code{.json}
+   * {
+   *   "id": "steam"
+   * }
+   * @endcode
+   * An installed plugin whose version changed then needs a reinstall with `/api/plugins/install`.
+   *
+   * @api_examples{/api/plugins/use-bundled| POST| {"id":"steam"}}
+   */
+  void useBundledPlugin(const resp_https_t &response, const req_https_t &request) {
+    if (!check_content_type(response, request, "application/json")) {
+      return;
+    }
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    std::string client_id = get_client_id(request);
+    if (!validate_csrf_token(response, request, client_id)) {
+      return;
+    }
+
+    print_req(request);
+
+    nlohmann::json body;
+    const auto id = read_plugin_request(response, request, body);
+    if (!id) {
+      return;
+    }
+
+    std::string error;
+    if (const auto result = plugins::use_bundled(*id, error); result != plugins::result_e::ok) {
       send_plugin_error(response, request, result, error);
       return;
     }
@@ -3937,6 +4001,7 @@ namespace confighttp {
     server.resource["^/api/plugins/import$"]["POST"] = importPlugin;
     server.resource["^/api/plugins/check-updates$"]["POST"] = checkPluginUpdates;
     server.resource["^/api/plugins/update$"]["POST"] = updatePlugin;
+    server.resource["^/api/plugins/use-bundled$"]["POST"] = useBundledPlugin;
     server.resource["^/api/plugins/guide$"]["GET"] = getPluginGuide;
     server.resource["^/api/plugins/log$"]["GET"] = getPluginLog;
     server.resource["^/api/plugins/choices$"]["GET"] = getPluginChoices;

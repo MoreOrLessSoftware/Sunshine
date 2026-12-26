@@ -4,6 +4,8 @@
 
 set(BRANDING_PUBLISHER_NAME "LizardByte")
 set(BRANDING_GITHUB_REPO "LizardByte/Sunshine")
+# Without a catalog, the bundled plugins only update with Sunshine
+set(BRANDING_PLUGIN_CATALOG_URL "")
 set(BRANDING_WEBSITE_URL "https://app.lizardbyte.dev")
 set(BRANDING_SUPPORT_URL "https://app.lizardbyte.dev/support")
 set(BRANDING_DOCS_URL "https://docs.lizardbyte.dev/projects/sunshine")

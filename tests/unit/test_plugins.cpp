@@ -264,10 +264,12 @@ protected:
     custom_dir = root / "custom";
     data_dir = root / "data";
     state_file = root / "plugins.json";
+    updates_dir = root / "updates";
     fs::create_directories(builtin_dir);
     fs::create_directories(custom_dir);
 
     plugins::set_script_runner_for_testing(recorder());
+    plugins::set_catalog_url_for_testing({});  // tests that use a catalog serve their own
   }
 
   /**
@@ -305,6 +307,8 @@ protected:
     plugins::reset_script_runner_for_testing();
     plugins::reset_session_check_for_testing();
     plugins::reset_fetcher_for_testing();
+    plugins::reset_catalog_url_for_testing();
+    plugins::set_app_check({});
     plugins::set_choices_timeout_for_testing(plugins::DEFAULT_CHOICES_TIMEOUT);
     plugins::set_change_callback({});
     plugins::set_activation_callback({});
@@ -325,7 +329,7 @@ protected:
    * @return Paths under the test root.
    */
   plugins::paths_t paths() const {
-    return {builtin_dir, custom_dir, data_dir, state_file};
+    return {builtin_dir, custom_dir, data_dir, state_file, updates_dir};
   }
 
   /**
@@ -352,6 +356,7 @@ protected:
   fs::path custom_dir;  ///< Custom plugins.
   fs::path data_dir;  ///< Plugin data.
   fs::path state_file;  ///< Persisted state.
+  fs::path updates_dir;  ///< Updates of bundled plugins.
   std::mutex calls_mutex;  ///< Guards `calls`.
   std::vector<runner_call_t> calls;  ///< Calls made to the script runner.
   int runner_exit_code = 0;  ///< Exit code the runner returns.
@@ -785,6 +790,7 @@ TEST_F(PluginsTest, DefaultPathsUseAssetsAndAppdata) {
   EXPECT_EQ(defaults.custom_dir, platf::appdata() / "plugins");
   EXPECT_EQ(defaults.data_dir, platf::appdata() / "plugin-data");
   EXPECT_EQ(defaults.state_file, platf::appdata() / "plugins.json");
+  EXPECT_EQ(defaults.updates_dir, platf::appdata() / "plugin-updates");
 }
 
 TEST_F(PluginsTest, ListDescribesPlugins) {
@@ -4135,6 +4141,300 @@ TEST_F(PluginsUrlImportTest, APluginRemovedWhileCheckingIsLeftOut) {
   const auto summary = plugins::check_for_updates();
   EXPECT_EQ(summary.checked, 0);
   EXPECT_EQ(summary.available, 0);
+}
+
+TEST(PluginsVersionTest, VersionsCompareNumberByNumber) {
+  EXPECT_TRUE(plugins::is_newer_version("1.10.0", "1.9.0"));
+  EXPECT_TRUE(plugins::is_newer_version("2", "1.9.9"));
+  EXPECT_TRUE(plugins::is_newer_version("1.0.1", "1.0"));
+  EXPECT_FALSE(plugins::is_newer_version("1.9.0", "1.10.0"));
+  EXPECT_FALSE(plugins::is_newer_version("1.0.0", "1.0"));
+  EXPECT_FALSE(plugins::is_newer_version("1.0.0", "1.0.0"));
+  for (const auto *odd : {"", "1.x", "1..2", "v2.0.0", "2.0.0-beta", "99999999999"}) {
+    EXPECT_FALSE(plugins::is_newer_version(odd, "1.0.0")) << odd;
+    EXPECT_FALSE(plugins::is_newer_version("1.0.0", odd)) << odd;
+  }
+}
+
+TEST_F(PluginsTest, APluginForANewerSunshineIsTurnedDown) {
+  std::string manifest_error;
+  EXPECT_TRUE(plugins::parse_manifest({{"id", "p"}, {"requires_api", plugins::PLUGIN_API}}, builtin_dir, true, manifest_error)) << manifest_error;
+  // Whatever else it has that this Sunshine doesn't know
+  EXPECT_FALSE(plugins::parse_manifest({{"id", "p"}, {"requires_api", plugins::PLUGIN_API + 1}, {"scripts", 5}}, builtin_dir, true, manifest_error));
+  EXPECT_TRUE(manifest_error.contains("needs a newer version of Sunshine")) << manifest_error;
+  for (const json &bad : {json(0), json("1"), json(1.5)}) {
+    EXPECT_FALSE(plugins::parse_manifest({{"id", "p"}, {"requires_api", bad}}, builtin_dir, true, manifest_error));
+    EXPECT_TRUE(manifest_error.contains("'requires_api' must be")) << manifest_error;
+  }
+}
+
+/**
+ * @brief Fixture with a bundled plugin, `tool` 1.0.0, and a catalog of updates.
+ */
+class PluginsUpdateTest: public PluginsUrlImportTest {
+protected:
+  static constexpr auto CATALOG = "https://example.com/latest/catalog.json";  ///< Address of the catalog.
+  static constexpr auto RELEASE = "https://example.com/r1/";  ///< Where the catalog redirects to, with the zip files.
+
+  void SetUp() override {
+    PluginsUrlImportTest::SetUp();
+    write_plugin(builtin_dir, "tool", manifest("1.0.0"));
+    write_plugin(builtin_dir, "other", {{"id", "other"}, {"version", "1.0.0"}});
+    plugins::load(paths());
+    plugins::set_catalog_url_for_testing(CATALOG);
+  }
+
+  /**
+   * @brief Manifest of the `tool` plugin.
+   *
+   * @param version Its version.
+   * @return Manifest JSON.
+   */
+  static json manifest(const std::string &version) {
+    return {{"id", "tool"}, {"name", "Tool"}, {"version", version}, {"scripts", {{"install", "install.ps1"}, {"undo", "undo.ps1"}}}};
+  }
+
+  /**
+   * @brief Serve a catalog with one plugin and its zip file.
+   *
+   * @param node Manifest in the zip file.
+   * @param version Version in the catalog.
+   * @param id Plugin ID in the catalog.
+   * @param requires_api Level of plugin support in the catalog.
+   */
+  void serve_catalog(const json &node, const std::string &version, const std::string &id = "tool", int requires_api = 1) {
+    const auto zip = make_zip({{"plugin.json", node.dump()}, {"install.ps1", "new\n"}, {"undo.ps1", "new\n"}});
+    serve(CATALOG, json {{"plugins", {{id, {{"version", version}, {"url", "tool.zip"}, {"sha256", sha256_of(zip)}, {"requires_api", requires_api}}}, {"broken", {{"version", "9.0.0"}}}}}}.dump(), std::string {RELEASE} + "catalog.json");
+    serve(std::string {RELEASE} + "tool.zip", zip);
+  }
+
+  /**
+   * @brief Return what the plugin list says about `tool`.
+   *
+   * @return Its entry.
+   */
+  static json tool() {
+    return find_plugin(plugins::list(), "tool");
+  }
+};
+
+TEST_F(PluginsUpdateTest, ABundledPluginIsUpdatedFromTheCatalogAndGoesBack) {
+  ASSERT_EQ(plugins::start_task("tool", plugins::action_e::install, error, true), plugins::result_e::ok) << error;
+  plugins::wait_for_task();
+  EXPECT_TRUE(plugins::can_check_for_updates());
+  EXPECT_TRUE(plugins::update_check_due());
+
+  serve_catalog(manifest("1.2.0"), "1.2.0");
+  const auto summary = plugins::check_for_updates();
+  EXPECT_EQ(summary.checked, 1);
+  EXPECT_EQ(summary.available, 1);
+  EXPECT_EQ(summary.failed, 0);
+  EXPECT_EQ(summary.catalog_error, "");
+  EXPECT_EQ(fetched, std::vector<std::string> {CATALOG});
+  EXPECT_FALSE(plugins::update_check_due());
+  EXPECT_EQ(tool()["update_available"], true);
+  EXPECT_EQ(tool()["update"]["version"], "1.2.0");
+  EXPECT_TRUE(find_plugin(plugins::list(), "other")["update"].is_null());
+
+  ASSERT_EQ(plugins::update("tool", error), plugins::result_e::ok) << error;
+  auto plugin = tool();
+  EXPECT_EQ(plugin["version"], "1.2.0");
+  EXPECT_EQ(plugin["bundled_version"], "1.0.0");
+  EXPECT_EQ(plugin["builtin"], true);
+  EXPECT_EQ(plugin["active"], true);
+  EXPECT_EQ(plugin["needs_reinstall"], true);
+  EXPECT_EQ(plugin["update_available"], false);
+  EXPECT_EQ(read_text(updates_dir / "tool" / "install.ps1"), "new\n");
+  EXPECT_EQ(read_text(builtin_dir / "tool" / "plugin.json"), manifest("1.0.0").dump(2));
+
+  // Its scripts run from the update
+  calls.clear();
+  ASSERT_EQ(plugins::start_task("tool", plugins::action_e::install, error), plugins::result_e::ok) << error;
+  plugins::wait_for_task();
+  ASSERT_EQ(calls.size(), 1);
+  EXPECT_TRUE(calls[0].command.contains("updates")) << calls[0].command;
+  EXPECT_EQ(tool()["needs_reinstall"], false);
+
+  // A restart keeps it, and there's nothing newer
+  plugins::load(paths());
+  EXPECT_EQ(tool()["version"], "1.2.0");
+  EXPECT_EQ(plugins::update("tool", error), plugins::result_e::invalid);
+  EXPECT_TRUE(error.contains("'Tool' is up to date")) << error;
+
+  ASSERT_EQ(plugins::use_bundled("tool", error), plugins::result_e::ok) << error;
+  plugin = tool();
+  EXPECT_EQ(plugin["version"], "1.0.0");
+  EXPECT_EQ(plugin["bundled_version"], "");
+  EXPECT_EQ(plugin["needs_reinstall"], true);
+  EXPECT_FALSE(fs::exists(updates_dir / "tool"));
+  EXPECT_EQ(plugins::use_bundled("tool", error), plugins::result_e::invalid);
+  EXPECT_TRUE(error.contains("has no update to remove")) << error;
+  EXPECT_EQ(plugins::use_bundled("missing", error), plugins::result_e::not_found);
+
+  for (const auto &entry : fs::directory_iterator(data_dir)) {
+    EXPECT_FALSE(entry.path().filename().string().starts_with(".download")) << entry.path();
+    EXPECT_FALSE(entry.path().filename().string().starts_with(".import")) << entry.path();
+    EXPECT_FALSE(entry.path().filename().string().starts_with(".replaced")) << entry.path();
+  }
+}
+
+TEST_F(PluginsUpdateTest, SunshinesOwnCopyWinsOnceItCatchesUp) {
+  write_plugin(updates_dir, "tool", manifest("1.2.0"));
+  plugins::load(paths());
+  ASSERT_EQ(tool()["version"], "1.2.0");
+
+  write_plugin(builtin_dir, "tool", manifest("1.2.0"));
+  plugins::load(paths());
+  EXPECT_EQ(tool()["version"], "1.2.0");
+  EXPECT_EQ(tool()["bundled_version"], "");
+  EXPECT_FALSE(fs::exists(updates_dir / "tool"));
+}
+
+TEST_F(PluginsUpdateTest, AnUpdateThatCantBeUsedIsPassedOver) {
+  // For a newer Sunshine: kept, in case that one comes back
+  auto newer = manifest("3.0.0");
+  newer["requires_api"] = plugins::PLUGIN_API + 1;
+  write_plugin(updates_dir, "tool", newer);
+  // Of another plugin than its folder says
+  write_plugin(updates_dir, "other", manifest("3.0.0"));
+  plugins::load(paths());
+  EXPECT_EQ(tool()["version"], "1.0.0");
+  EXPECT_EQ(find_plugin(plugins::list(), "other")["version"], "1.0.0");
+  EXPECT_TRUE(fs::exists(updates_dir / "tool"));
+}
+
+TEST_F(PluginsUpdateTest, AnUpdateForANewerSunshineIsNotOffered) {
+  serve_catalog(manifest("1.2.0"), "1.2.0", "tool", plugins::PLUGIN_API + 1);
+  EXPECT_EQ(plugins::check_for_updates().available, 0);
+  EXPECT_EQ(tool()["update_available"], false);
+  EXPECT_EQ(tool()["update"]["needs_newer_sunshine"], true);
+  EXPECT_EQ(plugins::update("tool", error), plugins::result_e::invalid);
+  EXPECT_TRUE(error.contains("needs a newer version of Sunshine")) << error;
+  EXPECT_EQ(tool()["version"], "1.0.0");
+}
+
+TEST_F(PluginsUpdateTest, AnOlderVersionInTheCatalogIsNotAnUpdate) {
+  serve_catalog(manifest("0.9.0"), "0.9.0");
+  EXPECT_EQ(plugins::check_for_updates().available, 0);
+  EXPECT_EQ(tool()["update_available"], false);
+}
+
+TEST_F(PluginsUpdateTest, ScriptsAreNotReplacedWhileTheyMayRun) {
+  serve_catalog(manifest("1.2.0"), "1.2.0");
+  bool streaming = true;
+  bool app = false;
+  plugins::set_stream_check([&streaming]() {
+    return streaming;
+  });
+  plugins::set_app_check([&app]() {
+    return app;
+  });
+  EXPECT_EQ(plugins::update("tool", error), plugins::result_e::busy);
+  EXPECT_TRUE(error.contains("while a stream or its app is running")) << error;
+  EXPECT_TRUE(fetched.empty());
+
+  // Paused: quitting runs the undo script
+  streaming = false;
+  app = true;
+  EXPECT_EQ(plugins::update("tool", error), plugins::result_e::busy);
+
+  // A stream that starts during the download
+  app = false;
+  const auto zip = served.at(std::string {RELEASE} + "tool.zip").first;
+  const auto catalog = served.at(CATALOG).first;
+  plugins::set_fetcher_for_testing([&](const std::string &url, std::size_t, std::chrono::seconds, std::string &body, std::string &final_url, std::string &) {
+    app = url.ends_with(".zip");
+    body = app ? zip : catalog;
+    final_url = std::string {RELEASE} + "catalog.json";
+    return true;
+  });
+  EXPECT_EQ(plugins::update("tool", error), plugins::result_e::busy);
+  EXPECT_EQ(tool()["version"], "1.0.0");
+
+  app = false;
+  plugins::set_app_check({});
+  ASSERT_EQ(plugins::update("tool", error), plugins::result_e::ok) << error;
+  streaming = true;
+  EXPECT_EQ(plugins::use_bundled("tool", error), plugins::result_e::busy);
+  EXPECT_EQ(tool()["version"], "1.2.0");
+
+  // Another plugin's install
+  streaming = false;
+  std::promise<void> release;
+  auto released = release.get_future().share();
+  plugins::set_script_runner_for_testing([released](const std::string &, bool, const std::map<std::string, std::string> &, const fs::path &, const fs::path &, std::stop_token) {
+    released.wait();
+    return 0;
+  });
+  ASSERT_EQ(plugins::start_task("tool", plugins::action_e::install, error), plugins::result_e::ok) << error;
+  const auto result = plugins::use_bundled("tool", error);
+  release.set_value();
+  plugins::wait_for_task();
+  EXPECT_EQ(result, plugins::result_e::busy);
+  EXPECT_TRUE(error.contains("another plugin operation")) << error;
+}
+
+TEST_F(PluginsUpdateTest, ADownloadThatIsNotWhatTheCatalogSaysIsRefused) {
+  serve_catalog({{"id", "someone-else"}, {"version", "1.2.0"}}, "1.2.0");
+  EXPECT_EQ(plugins::update("tool", error), plugins::result_e::invalid);
+  EXPECT_TRUE(error.contains("the download is 'someone-else' version 1.2.0")) << error;
+
+  serve_catalog(manifest("1.1.0"), "1.2.0");
+  EXPECT_EQ(plugins::update("tool", error), plugins::result_e::invalid);
+  EXPECT_TRUE(error.contains("the download is 'tool' version 1.1.0")) << error;
+
+  serve_catalog({{"id", "Not Valid"}}, "1.2.0");
+  EXPECT_EQ(plugins::update("tool", error), plugins::result_e::invalid);
+  EXPECT_TRUE(error.contains("invalid plugin id")) << error;
+
+  serve_catalog(manifest("1.2.0"), "1.2.0");
+  served[std::string {RELEASE} + "tool.zip"].first += "x";
+  EXPECT_EQ(plugins::update("tool", error), plugins::result_e::invalid);
+  EXPECT_TRUE(error.contains("doesn't match the SHA-256")) << error;
+
+  served.erase(std::string {RELEASE} + "tool.zip");
+  EXPECT_EQ(plugins::update("tool", error), plugins::result_e::unavailable);
+  EXPECT_EQ(tool()["version"], "1.0.0");
+  EXPECT_FALSE(fs::exists(updates_dir / "tool"));
+
+  // The folder for updates can't be made
+  serve_catalog(manifest("1.2.0"), "1.2.0");
+  write_text(updates_dir, "a file");
+  EXPECT_EQ(plugins::update("tool", error), plugins::result_e::invalid);
+  EXPECT_TRUE(error.contains("couldn't put the plugin in place")) << error;
+}
+
+TEST_F(PluginsUpdateTest, ACatalogThatCantBeReadIsReportedOnce) {
+  auto summary = plugins::check_for_updates();
+  EXPECT_TRUE(summary.catalog_error.contains("the server answered 404")) << summary.catalog_error;
+  EXPECT_EQ(summary.checked, 0);
+  EXPECT_EQ(plugins::update("tool", error), plugins::result_e::unavailable);
+
+  for (const auto *body : {"not json", "[]", R"({"plugins": 5})"}) {
+    serve(CATALOG, body);
+    summary = plugins::check_for_updates();
+    EXPECT_TRUE(summary.catalog_error.contains("isn't a plugin catalog")) << body;
+  }
+  EXPECT_TRUE(tool()["update"].is_null());
+}
+
+TEST_F(PluginsUpdateTest, WithoutACatalogBundledPluginsUpdateWithSunshine) {
+  serve_catalog(manifest("1.2.0"), "1.2.0", "something-else");
+  EXPECT_EQ(plugins::update("tool", error), plugins::result_e::invalid);
+  EXPECT_TRUE(error.contains("is bundled with Sunshine")) << error;
+
+  plugins::set_catalog_url_for_testing({});
+  fetched.clear();
+  EXPECT_FALSE(plugins::can_check_for_updates());
+  EXPECT_FALSE(plugins::update_check_due());
+  EXPECT_EQ(plugins::check_for_updates().checked, 0);
+  EXPECT_EQ(plugins::update("tool", error), plugins::result_e::invalid);
+  EXPECT_TRUE(fetched.empty());
+
+  // A plugin imported from a URL has its own feed
+  serve_feed("https://example.com/mine.json", plugin_zip("1.0.0"));
+  ASSERT_EQ(import("https://example.com/mine.json"), plugins::result_e::ok) << error;
+  EXPECT_TRUE(plugins::can_check_for_updates());
 }
 
 TEST_F(PluginsTest, TheClientsOfferShowsTopLevelCommandsWithTheMenusOwn) {
