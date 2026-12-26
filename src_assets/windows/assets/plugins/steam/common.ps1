@@ -188,8 +188,62 @@ function Test-SteamRunning([string]$id) {
     return (Get-ItemProperty -LiteralPath "$steamKey\Apps\$id" -ErrorAction SilentlyContinue).Running -eq 1
 }
 
+# Returns whether Steam starts in Offline Mode, for the user it signs in by itself.
+function Test-SteamOffline {
+    $steam = (Get-ItemProperty -LiteralPath $steamKey -ErrorAction SilentlyContinue).SteamPath
+    $list = if ($steam) { Join-Path $steam 'config\loginusers.vdf' }
+    if (-not $list -or -not (Test-Path -LiteralPath $list)) {
+        return $false
+    }
+    # One block for each user, with only values in it
+    foreach ($user in [regex]::Matches([IO.File]::ReadAllText($list), '\{([^{}]*)\}')) {
+        $values = $user.Groups[1].Value
+        if ((Get-SteamValue $values 'WantsOfflineMode') -eq '1' -and
+            ((Get-SteamValue $values 'AutoLogin') -eq '1' -or (Get-SteamValue $values 'MostRecent') -eq '1')) {
+            return $true
+        }
+    }
+    return $false
+}
+
 # Returns whether Steam is open with a user signed in, so it can start a game.
 function Test-SteamReady {
     $active = Get-ItemProperty -LiteralPath "$steamKey\ActiveProcess" -ErrorAction SilentlyContinue
-    return $active.pid -and $active.ActiveUser -and (Get-Process -Id $active.pid -ErrorAction SilentlyContinue)
+    $process = if ($active.pid) { Get-Process -Id $active.pid -ErrorAction SilentlyContinue }
+    if (-not $process) {
+        return $false
+    }
+    if ($active.ActiveUser) {
+        return $true
+    }
+    # In Offline Mode it doesn't say who the user is, so give it time to start instead
+    return (Test-SteamOffline) -and (-not $process.StartTime -or ((Get-Date) - $process.StartTime).TotalSeconds -ge 10)
+}
+
+# Returns the log where Steam says what became of a game it was asked for.
+function Get-SteamLog {
+    return Join-Path (Get-ItemProperty -LiteralPath $steamKey).SteamPath 'logs\console_log.txt'
+}
+
+# Returns the error Steam gave for a game since its log had a length, or nothing. Steam doesn't document the log, so a
+# refusal may go unseen.
+function Get-SteamError([string]$id, [long]$since) {
+    try {
+        # Steam has it open
+        $file = New-Object IO.FileStream((Get-SteamLog), [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]'ReadWrite, Delete'))
+    } catch {
+        return
+    }
+    try {
+        # Steam starts a new one when it's long
+        if ($file.Length -ge $since) {
+            [void]$file.Seek($since, [IO.SeekOrigin]::Begin)
+        }
+        $text = (New-Object IO.StreamReader($file)).ReadToEnd()
+    } finally {
+        $file.Dispose()
+    }
+    if ($text -match "\[AppID $id, ActionID \d+\] : LaunchApp failed with (\w+)") {
+        return $Matches[1]
+    }
 }

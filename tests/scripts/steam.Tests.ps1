@@ -66,6 +66,12 @@ class Game : Form {
         [pscustomobject]@{ Code = $code; Output = $output -replace '\s+', ' '; Asked = "$(Get-Content "$TestDrive\asked.txt" -ErrorAction SilentlyContinue)".Trim() }
     }
 
+    # Whether each of Steam's users wants Offline Mode, of which the second signs in by itself
+    function Set-Users([string]$first, [string]$second) {
+        New-Item -ItemType Directory -Force "$steam\config" | Out-Null
+        [IO.File]::WriteAllText("$steam\config\loginusers.vdf", "`"users`"`n{`n`t`"1`"`n`t{`n`t`t`"WantsOfflineMode`"`t`t`"$first`"`n`t`t`"AutoLogin`"`t`t`"0`"`n`t}`n`t`"2`"`n`t{`n`t`t`"WantsOfflineMode`"`t`t`"$second`"`n`t`t`"AutoLogin`"`t`t`"1`"`n`t}`n}`n")
+    }
+
     function Stop-Game { Get-Process game -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $gameExe } | Stop-Process -Force }
 }
 
@@ -106,6 +112,23 @@ Describe 'Steam plugin' {
 
         It 'gives the folder in its library' {
             (Find-SteamGame '20').Folder | Should -Be $gameFolder
+        }
+
+        It 'waits for a user, or for Steam to start in Offline Mode' {
+            Test-SteamReady | Should -BeTrue
+            Set-ItemProperty "$key\ActiveProcess" ActiveUser 0
+            Test-SteamReady | Should -BeFalse
+            # The user who doesn't sign in by itself
+            Set-Users '1' '0'
+            Test-SteamReady | Should -BeFalse
+            Set-Users '0' '1'
+            Mock Get-Process { [pscustomobject]@{ StartTime = (Get-Date).AddSeconds(-11) } }
+            Test-SteamReady | Should -BeTrue
+            Mock Get-Process { [pscustomobject]@{ StartTime = (Get-Date).AddSeconds(-5) } }
+            Test-SteamReady | Should -BeFalse
+            Mock Get-Process { }
+            Test-SteamReady | Should -BeFalse
+            Remove-Item "$steam\config" -Recurse
         }
 
         It 'leaves out a game whose folder is not its own, and unknown ones' {
@@ -208,6 +231,29 @@ Describe 'Steam plugin' {
             $run.Code | Should -Not -Be 0
             $run.Output | Should -Match "didn't start within 2 seconds"
             "$data\launch\ready" | Should -Not -Exist
+        }
+
+        It 'fails right away with the error Steam gives' {
+            New-Item -ItemType Directory -Force "$steam\logs" | Out-Null
+            # An older error, and another game's
+            Set-Content "$steam\logs\console_log.txt" '[2026-12-25 16:36:43] GameAction [AppID 20, ActionID 1] : LaunchApp failed with AppError_1 with ""'
+            $run = Invoke-Steam 'launch.ps1' '20' "echo GameAction [AppID 200, ActionID 2] : LaunchApp failed with AppError_2 with `"`" >> `"$steam\logs\console_log.txt`"`r`necho GameAction [AppID 20, ActionID 3] : LaunchApp failed with AppError_33 with `"`" >> `"$steam\logs\console_log.txt`""
+            Remove-Item "$steam\logs" -Recurse
+            $run.Code | Should -Not -Be 0
+            $run.Output | Should -Match 'AppError_33'
+            $run.Output | Should -Not -Match 'Offline Mode|AppError_[12]\b'
+            "$data\launch\ready" | Should -Not -Exist
+            $started | Should -Not -Exist
+        }
+
+        It 'starts a game in Offline Mode' {
+            Set-ItemProperty "$key\ActiveProcess" ActiveUser 0
+            Set-Users '0' '1'
+            $run = Invoke-Steam 'launch.ps1' '20' "RUNNING 1`r`nstart /wait `"`" GAME 2 normal`r`nRUNNING 0"
+            Remove-Item "$steam\config" -Recurse
+            $run.Code | Should -Be 0 -Because $run.Output
+            $run.Output | Should -Match 'with Steam in Offline Mode.*The game ended'
+            $run.Output | Should -Not -Match 'Starting Steam'
         }
 
         It 'fails for a game that is not installed, without asking Steam' {

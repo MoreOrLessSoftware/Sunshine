@@ -54,11 +54,18 @@ if (Test-SteamRunning $game.Id) {
             Start-Sleep -Milliseconds 250
         }
     }
-    Write-Output "Starting $($game.Name) ($($game.Id))"
+    $offline = -not (Get-ItemProperty -LiteralPath "$steamKey\ActiveProcess").ActiveUser
+    Write-Output "Starting $($game.Name) ($($game.Id))$(if ($offline) { ' with Steam in Offline Mode' })"
+    $logged = [long](Get-Item -LiteralPath (Get-SteamLog) -ErrorAction SilentlyContinue).Length
     Set-Content -LiteralPath $startedFile -Value $game.Id
     # Hands the request to the Steam that's open, which starts the game itself
     Start-Process -FilePath $steam -ArgumentList "steam://rungameid/$($game.Id)" -WindowStyle Hidden
     while (-not (Test-SteamRunning $game.Id) -and -not [SunshineSteamGame]::Find($game.Folder)) {
+        $refused = Get-SteamError $game.Id $logged
+        if ($refused) {
+            Remove-Item -LiteralPath $startedFile -Force -ErrorAction SilentlyContinue
+            throw "Steam couldn't start $($game.Name): $refused. Start it in Steam on this PC to see why. $(if (Test-SteamOffline) { 'Steam is in Offline Mode, which not every game starts in.' })"
+        }
         Test-StartDeadline "The game didn't start"
         Test-ShowDeadline
         Start-Sleep -Milliseconds 250
