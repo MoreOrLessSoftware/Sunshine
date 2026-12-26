@@ -13,4 +13,9 @@ if ((Split-Path $target -Leaf) -eq $extensionId -and (Test-Path -LiteralPath $ta
     Stop-Playnite
     Remove-Item -LiteralPath $target -Recurse -Force
     Write-Output "Removed $target"
+    # Its list of games
+    $data = Join-Path (Split-Path (Split-Path $target)) "ExtensionsData\$extensionDataId"
+    if (Test-Path -LiteralPath $data) {
+        Remove-Item -LiteralPath $data -Recurse -Force
+    }
 }

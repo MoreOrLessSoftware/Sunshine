@@ -1,9 +1,9 @@
 {
   "id": "playnite",
   "name": "Playnite",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "summary": "Starts a Playnite game with the stream, and ends the stream with the game.",
-  "description": "Lets a client start a stream straight into a game from this PC's Playnite library. The game runs in place of the application being streamed, and the stream ends when the game does. Streams that don't ask for a game aren't changed.\n\nIn Moonlight, add --launch-arg playnite.game=<game> to the command that starts the stream. The game can be its name, its ID in its store (such as a Steam app ID) or its Playnite ID.",
+  "description": "Lets a client start a stream straight into a game from this PC's Playnite library. The game runs in place of the application being streamed, and the stream ends when the game does. Streams that don't ask for a game aren't changed.\n\nClients can also list the installed games to choose from. Playnite keeps that list up to date while it's open.\n\nIn Moonlight, add --launch-arg playnite.game=<game> to the command that starts the stream. The game can be its name, its ID in its store (such as a Steam app ID) or its Playnite ID.",
   "author": "Sunshine",
   "homepage": "https://playnite.link/",
   "notice": "Requires Playnite 10, already installed. Playnite 11 isn't supported yet. Installing, reinstalling or uninstalling this plugin closes Playnite, since it adds an extension to it.",
@@ -15,6 +15,7 @@
     "install": "install.ps1",
     "uninstall": "uninstall.ps1",
     "launch": "launch.ps1",
+    "games": "games.ps1",
     "undo": "undo.ps1"
   },
   "options": [

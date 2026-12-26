@@ -4,8 +4,8 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 . (Join-Path $PSScriptRoot 'common.ps1')
 
-$version = '0.1'
-$sha256 = 'C7BE5553FF699434768E2D562EA7F5612AD718D20024B57B34C6EC98B20653B9'
+$version = '0.2'
+$sha256 = 'FD5FF9F6D3F5B6EEB9A9D90BA863E7E0C5424FC67541BA84CBAC0588958969A1'
 $url = "https://github.com/MoreOrLessSoftware/sunshine-playnite/releases/download/v$version/SunshineLaunch.pext"
 # Expand-Archive only takes names ending .zip
 $package = Join-Path $env:SUNSHINE_PLUGIN_DATA_DIR "SunshineLaunch-$version.zip"

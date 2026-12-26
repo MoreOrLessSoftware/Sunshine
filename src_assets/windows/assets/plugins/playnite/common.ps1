@@ -3,7 +3,8 @@
 # The extension install.ps1 adds to Playnite serves a named pipe, with one JSON object per line. See
 # https://github.com/MoreOrLessSoftware/sunshine-playnite for the messages.
 
-$extensionId = 'SunshineLaunch_6f0c1d1e-4a57-4c39-9a57-0f3f5b0f5a21'
+$extensionDataId = '6f0c1d1e-4a57-4c39-9a57-0f3f5b0f5a21'
+$extensionId = "SunshineLaunch_$extensionDataId"
 # Tests use a pipe of their own
 $pipeName = if ($env:SUNSHINE_PLAYNITE_PIPE) { $env:SUNSHINE_PLAYNITE_PIPE } else { 'Sunshine.Playnite' }
 

@@ -181,3 +181,31 @@ Describe 'undo.ps1' {
         }
     }
 }
+
+Describe 'The list of games' {
+    BeforeEach {
+        # A portable Playnite
+        $script:playnite = Join-Path $TestDrive "Playnite $([guid]::NewGuid())"
+        $script:data = "$playnite\ExtensionsData\6f0c1d1e-4a57-4c39-9a57-0f3f5b0f5a21"
+        New-Item -ItemType Directory -Force $data | Out-Null
+        Set-Content "$playnite\Playnite.DesktopApp.exe" ''
+        $env:SUNSHINE_PLUGIN_OPT_PLAYNITE_FOLDER = $playnite
+        $env:SUNSHINE_PLUGIN_GAMES_FILE = "$playnite\out.json"
+    }
+    AfterEach { Remove-Item env:SUNSHINE_PLUGIN_OPT_PLAYNITE_FOLDER, env:SUNSHINE_PLUGIN_GAMES_FILE }
+
+    It 'is the one the extension keeps' {
+        $list = "{`"games`":[{`"id`":`"1`",`"name`":`"Pok$([char]0xe9)mon`"}]}"
+        [IO.File]::WriteAllText("$data\games.json", $list)
+        & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $plugin 'games.ps1') | Should -Match 'Listed the games'
+        $LASTEXITCODE | Should -Be 0
+        [IO.File]::ReadAllText("$playnite\out.json") | Should -BeExactly $list
+    }
+
+    It 'fails when the extension has not made one' {
+        $output = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $plugin 'games.ps1') 2>&1 | Out-String
+        $LASTEXITCODE | Should -Not -Be 0
+        $output -replace '\s+', ' ' | Should -Match "hasn't listed its games yet"
+        "$playnite\out.json" | Should -Not -Exist
+    }
+}
