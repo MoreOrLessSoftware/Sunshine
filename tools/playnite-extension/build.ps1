@@ -1,10 +1,11 @@
-# Tests the extension and packs it as dist\SunshineLaunch.pext, a zip Playnite can install.
+# Tests the extension and packs it as SunshineLaunch.pext, a zip Playnite can install, in the Playnite plugin's folder.
+# Raise the version in src\extension.yaml and src\SunshineLaunch.csproj, and the plugin's, whenever it changes.
 $ErrorActionPreference = 'Stop'
 dotnet test "$PSScriptRoot\tests\Tests.csproj" -c Release --nologo -- RunConfiguration.TargetPlatform=x86
 if ($LASTEXITCODE) { throw 'The tests failed' }
-$dist = New-Item -ItemType Directory -Force "$PSScriptRoot\dist"
+$plugin = Resolve-Path "$PSScriptRoot\..\..\src_assets\windows\assets\plugins\playnite"
 $out = "$PSScriptRoot\src\bin\Release\net462"
-$zip = "$dist\SunshineLaunch.zip"
+$zip = "$out\SunshineLaunch.zip"
 Compress-Archive -LiteralPath "$out\SunshineLaunch.dll", "$out\extension.yaml" -DestinationPath $zip -Force
-Move-Item $zip "$dist\SunshineLaunch.pext" -Force
-Get-FileHash "$dist\SunshineLaunch.pext" -Algorithm SHA256 | Format-List Hash, Path
+Move-Item $zip "$plugin\SunshineLaunch.pext" -Force
+Write-Output "Packed $plugin\SunshineLaunch.pext"

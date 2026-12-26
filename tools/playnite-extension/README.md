@@ -1,7 +1,7 @@
 # Sunshine Launch for Playnite
 
 A Playnite 10 extension that lets Sunshine's Playnite plugin start a game, learn when it ends and list the games. Sunshine's plugin
-installs it.
+comes with it built, and installs it.
 
 It serves the named pipe `Sunshine.Playnite` to programs of the same user, with one JSON object per line.
 
@@ -32,4 +32,6 @@ Playnite. It has the installed games that aren't hidden:
 
 `id` is the Playnite ID, `categories` has the game's categories and platforms, and `lastPlayed` is in seconds since 1970, or 0 for never.
 
-Run `build.ps1` to test it and make `dist/SunshineLaunch.pext`.
+Run `build.ps1` to test it and put `SunshineLaunch.pext` in the plugin's folder,
+`src_assets/windows/assets/plugins/playnite`. Commit it with the change, and raise the versions of the extension and
+the plugin.

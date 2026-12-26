@@ -209,3 +209,35 @@ Describe 'The list of games' {
         "$playnite\out.json" | Should -Not -Exist
     }
 }
+
+Describe 'install.ps1' {
+    BeforeEach {
+        # A portable Playnite
+        $script:playnite = Join-Path $TestDrive "Playnite $([guid]::NewGuid())"
+        $script:data = Join-Path $TestDrive "data $([guid]::NewGuid())"
+        New-Item -ItemType Directory -Force $playnite, $data | Out-Null
+        Set-Content "$playnite\Playnite.DesktopApp.exe" ''
+        $env:SUNSHINE_PLUGIN_OPT_PLAYNITE_FOLDER = $playnite
+        $env:SUNSHINE_PLUGIN_DATA_DIR = $data
+        # Never closes the real Playnite of whoever runs the tests
+        $script:copy = Join-Path $TestDrive "plugin $([guid]::NewGuid())"
+        Copy-Item $plugin $copy -Recurse
+        Add-Content "$copy\common.ps1" "`nfunction Get-PlayniteProcess { }"
+    }
+    AfterEach { Remove-Item env:SUNSHINE_PLUGIN_OPT_PLAYNITE_FOLDER, env:SUNSHINE_PLUGIN_DATA_DIR }
+
+    It 'adds the extension that comes with the plugin, and uninstall.ps1 removes it' {
+        $extension = "$playnite\Extensions\SunshineLaunch_6f0c1d1e-4a57-4c39-9a57-0f3f5b0f5a21"
+        & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$copy\install.ps1" | Out-String | Should -Match 'Installed the extension'
+        $LASTEXITCODE | Should -Be 0
+        "$extension\SunshineLaunch.dll" | Should -Exist
+        "$data\SunshineLaunch.zip" | Should -Not -Exist
+        # Built from the source in the repository
+        $source = Get-Content (Join-Path $PSScriptRoot '..\..\tools\playnite-extension\src\extension.yaml')
+        Get-Content "$extension\extension.yaml" | Should -Be $source
+
+        & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$copy\uninstall.ps1" | Out-Null
+        $LASTEXITCODE | Should -Be 0
+        $extension | Should -Not -Exist
+    }
+}
