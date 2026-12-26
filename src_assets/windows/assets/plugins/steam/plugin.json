@@ -12,6 +12,7 @@
   "icon": "material:sports_esports",
   "scripts": {
     "launch": "launch.ps1",
+    "games": "games.ps1",
     "undo": "undo.ps1"
   },
   "options": [

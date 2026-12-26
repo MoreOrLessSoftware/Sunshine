@@ -516,6 +516,14 @@ protected:
   std::unique_ptr<proc::proc_t> process;  ///< The process manager under test.
 };
 
+TEST_F(ProcessConnectCmdTest, FindsAnAppByItsId) {
+  launch({}, {});
+  ASSERT_TRUE(process->find_app("1"));
+  EXPECT_EQ(process->find_app("1")->name, "Desktop");
+  EXPECT_FALSE(process->find_app("2"));
+  EXPECT_FALSE(process->find_app(""));
+}
+
 TEST_F(ProcessConnectCmdTest, ConnectCommandsRunOnlyOnResumeAndLeave) {
   launch(
     {proc::cmd_t {echo_cmd("app-do"), echo_cmd("app-undo"), false}},

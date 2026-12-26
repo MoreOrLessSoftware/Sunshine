@@ -118,12 +118,50 @@ function Get-SteamGame {
                 continue
             }
             $seen[$id] = $true
+            $state = Get-SteamValue $text 'StateFlags' | Select-Object -First 1
+            $played = Get-SteamValue $text 'LastPlayed' | Select-Object -First 1
             [pscustomobject]@{
                 Id = $id
                 Name = Get-SteamValue $text 'name' | Select-Object -First 1
                 Folder = [IO.Path]::Combine($apps, 'common', $folder)
+                # Steam also has a file for a game it hasn't finished installing
+                Installed = -not $state -or ([int]$state -band 4) -ne 0
+                LastPlayed = [long]"0$played"
             }
         }
+    }
+}
+
+# Returns the collections the user made in Steam, each with its ID, name and app IDs. Steam doesn't document the file they
+# are in, so there are none when it isn't as expected. Those Steam fills by a filter have no app IDs in it.
+function Get-SteamCollection {
+    $steam = (Get-ItemProperty -LiteralPath $steamKey -ErrorAction SilentlyContinue).SteamPath
+    $file = 'config\cloudstorage\cloud-storage-namespace-1.json'
+    # The user signed in to Steam, or while it's closed, the one who last changed theirs
+    $user = (Get-ItemProperty -LiteralPath "$steamKey\ActiveProcess" -ErrorAction SilentlyContinue).ActiveUser
+    $path = if ($user) { Join-Path $steam "userdata\$user\$file" }
+    if (-not $path -or -not (Test-Path -LiteralPath $path)) {
+        $path = Get-ChildItem -Path "$([WildcardPattern]::Escape($steam))\userdata\*\$file" -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName
+    }
+    if (-not $path) {
+        return
+    }
+    try {
+        # Each entry is a key and what's stored under it, where a collection is JSON in a string
+        foreach ($entry in ([IO.File]::ReadAllText($path) | ConvertFrom-Json)) {
+            if ("$($entry[0])" -notlike 'user-collections.*' -or -not $entry[1].value) {
+                continue
+            }
+            $collection = $entry[1].value | ConvertFrom-Json
+            [pscustomobject]@{
+                Id = "$($collection.id)"
+                Name = "$($collection.name)".Trim()
+                Apps = @($collection.added | ForEach-Object { "$_" })
+            }
+        }
+    } catch {
+        Write-Warning "Steam's collections couldn't be read: $_"
     }
 }
 

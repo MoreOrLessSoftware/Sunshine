@@ -135,7 +135,7 @@ the **Plugins** page reads the feed of every plugin imported from a URL, and a p
 | `restart_after_change` | No | `true` when Sunshine must restart after the plugin is installed or uninstalled for the change to take effect, such as for a driver Sunshine looks for when it starts. The web UI then offers to restart Sunshine. Defaults to `false`. |
 | `default_active` | No    | `true` for a bundled plugin that Sunshine installs and activates the first time it starts with it. A user who uninstalls it keeps it uninstalled, and an install that fails isn't tried again. Custom plugins ignore it. Defaults to `false`. |
 | `uninstall_with_sunshine` | No | `true` when uninstalling Sunshine should uninstall the plugin first, such as to remove a driver its install script installed. Sunshine's uninstaller runs the uninstall script with the plugin's saved options, after the service is stopped, as `sunshine.exe --uninstall-plugins` does. Upgrading Sunshine leaves the plugin installed. Defaults to `false`. |
-| `scripts`     | No       | Any of `install`, `uninstall`, `do`, `undo`, `connect`, `disconnect`, `apply`, `status`, `session_trace`, `restore_displays` and `launch`. Each must be a `.ps1` file directly inside the plugin folder. See [Applying options](#applying-options) for `apply`, [Status and notices](#status-and-notices) for `status`, [Session traces](#session-traces) for `session_trace`, [Restoring displays](#restoring-displays) for `restore_displays` and [Launch arguments](#launch-arguments) for `launch`. |
+| `scripts`     | No       | Any of `install`, `uninstall`, `do`, `undo`, `connect`, `disconnect`, `apply`, `status`, `session_trace`, `restore_displays`, `launch` and `games`. Each must be a `.ps1` file directly inside the plugin folder. See [Applying options](#applying-options) for `apply`, [Status and notices](#status-and-notices) for `status`, [Session traces](#session-traces) for `session_trace`, [Restoring displays](#restoring-displays) for `restore_displays` and [Launch arguments](#launch-arguments) for `launch` and [Listing games](#listing-games) for `games`. |
 | `options`     | No       | Options shown in the web UI.                                                                                        |
 | `actions`     | No       | Buttons shown on the plugin's card once it is installed. Each has an `id` (like an option ID), a `script` (a `.ps1` file directly inside the plugin folder), and optionally a `label` and `description`. Action scripts always run as administrator. |
 | `panel`       | No       | A page shown on the plugin's card once it is installed: `file` (an `.html` file directly inside the plugin folder), and optionally `port` and `height`: in pixels from 100 to 2000 (default 360), or `"auto"` to grow and shrink with the page's content, which then shouldn't set its own height to fill the frame. The panel also shows on the plugin's page in Sunshine's *Configuration* unless `config_page` is `false`, for a panel only useful while setting the plugin up. |
@@ -299,6 +299,41 @@ the application first. Clients can tell that a host takes arguments by `MlLaunch
 also gives paired clients the running application's arguments as `MlCurrentLaunchArgs`; they send them,
 URL-encoded, as `launchArgs` in `/launch` and `/resume`, and `launchArgsPlugins` in the response lists the plugins that
 got theirs.
+
+## Listing games
+A plugin whose `launch` script starts games can list them for clients to choose from, with a `games` script. The script
+runs as the signed-in user, without elevation, and has 15 seconds to write the list to the file
+`SUNSHINE_PLUGIN_GAMES_FILE` names and exit with 0. Its output goes to `games\.games.log` in the plugin's data folder.
+
+```json
+{"games": [
+  {"id": "1234", "name": "Star Racer", "categories": ["Racing"], "favorite": true, "lastPlayed": 1798221678}
+]}
+```
+
+Only `id` and `name` are needed. The client sends the ID as the plugin's `game` launch argument, so the launch script
+must take it. Categories are the user's own, and clients show the games under them. `lastPlayed` is in seconds since
+1970. Texts can't be empty, longer than 512 bytes or hold control characters, and the list can't hold more than 10000
+games or 4 MiB. Leave out games that aren't installed or that the user hid. Every paired client can see the list, unless
+the plugin is turned off for it.
+
+The list is made for the application the client would stream: the script gets the option values of that application and
+client, and doesn't run when the plugin is turned off for either. Sunshine remembers the list, and answers with it while
+the script makes a new one, which it does when a client asks and the list is over a minute old. Listing games mustn't
+open the program they're from.
+
+Clients can tell that a host lists games by `MlGames` in `/serverinfo`. `/games?appid=<ID>` answers with JSON, whose
+`libraries` has an object for each plugin:
+
+| Field    | Description |
+|----------|-------------|
+| `plugin` | The plugin's ID, to send the launch argument to. |
+| `name`   | The plugin's name. |
+| `status` | `ok`, `failed` when the script did, or `no_user` when nobody is signed in to the host. |
+| `stale`  | Whether a new list is being made, so asking again soon gives it. |
+| `games`  | The games, as the script listed them. |
+
+Adding `&refresh=1` waits for new lists. Clients should ignore fields they don't know, as there may be more later.
 
 ## Applying options
 An option that needs more than a new value at the next stream, such as a driver setting, can set `"apply": true`.

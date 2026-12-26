@@ -154,6 +154,35 @@ namespace plugins {
     };
 
     /**
+     * @brief The games a plugin listed with one set of option values.
+     */
+    struct game_list_t {
+      std::mutex running;  ///< Held while the games script runs, so requests at the same time share one run.
+      std::mutex mutex;  ///< Guards the other members.
+      std::optional<json> games;  ///< The last list, or nothing before the first.
+      std::chrono::steady_clock::time_point listed;  ///< When `games` was made.
+    };
+
+    /**
+     * @brief The remembered lists of games.
+     */
+    struct game_lists_t {
+      std::mutex mutex;  ///< Guards the other members.
+      std::map<std::string, std::shared_ptr<game_list_t>> lists;  ///< Lists keyed by plugin ID and option values.
+      std::chrono::milliseconds max_age = GAMES_MAX_AGE;  ///< Age from which a list is made again.
+    };
+
+    /**
+     * @brief Return the process-wide remembered lists of games.
+     *
+     * @return The lists.
+     */
+    game_lists_t &game_lists() {
+      static game_lists_t instance;
+      return instance;
+    }
+
+    /**
      * @brief Return the process-wide plugin registry.
      *
      * @return Registry instance.
@@ -1663,13 +1692,18 @@ namespace plugins {
           !read_string(scripts, "status", manifest.scripts.status, error) ||
           !read_string(scripts, "session_trace", manifest.scripts.session_trace, error) ||
           !read_string(scripts, "restore_displays", manifest.scripts.restore_displays, error) ||
-          !read_string(scripts, "launch", manifest.scripts.launch, error)) {
+          !read_string(scripts, "launch", manifest.scripts.launch, error) ||
+          !read_string(scripts, "games", manifest.scripts.games, error)) {
         return std::nullopt;
       }
-      for (const auto *script : {&manifest.scripts.install, &manifest.scripts.uninstall, &manifest.scripts.do_script, &manifest.scripts.undo_script, &manifest.scripts.connect_script, &manifest.scripts.disconnect_script, &manifest.scripts.apply, &manifest.scripts.status, &manifest.scripts.session_trace, &manifest.scripts.restore_displays, &manifest.scripts.launch}) {
+      for (const auto *script : {&manifest.scripts.install, &manifest.scripts.uninstall, &manifest.scripts.do_script, &manifest.scripts.undo_script, &manifest.scripts.connect_script, &manifest.scripts.disconnect_script, &manifest.scripts.apply, &manifest.scripts.status, &manifest.scripts.session_trace, &manifest.scripts.restore_displays, &manifest.scripts.launch, &manifest.scripts.games}) {
         if (!is_valid_script(*script, dir, error)) {
           return std::nullopt;
         }
+      }
+      if (!manifest.scripts.games.empty() && manifest.scripts.launch.empty()) {
+        error = "a plugin with a 'games' script needs a 'launch' script to start them";
+        return std::nullopt;
       }
     }
 
@@ -2035,6 +2069,11 @@ namespace plugins {
         return args.size() == 4 ? port_status({args[0], args[3]}) : client_commands::action_display_t {};
       }
     );
+
+    {
+      std::scoped_lock lock {game_lists().mutex};
+      game_lists().lists.clear();
+    }
 
     auto &reg = registry();
     std::scoped_lock lock {reg.mutex};
@@ -4017,6 +4056,197 @@ namespace plugins {
 
     BOOST_LOG(error) << "Plugin ["sv << id << "] couldn't list the choices of option ["sv << option_id << "]: "sv << reason;
     return result_e::invalid;
+  }
+
+  bool parse_games(const nlohmann::json &node, nlohmann::json &out, std::string &error) {
+    if (!node.is_object() || !node.contains("games") || !node["games"].is_array()) {
+      error = "the list must be an object with a 'games' array";
+      return false;
+    }
+    if (node["games"].size() > MAX_GAMES) {
+      error = std::format("the list has more than {} games", MAX_GAMES);
+      return false;
+    }
+    const auto is_text = [](const json &value) {
+      return value.is_string() && is_valid_script_choice(value.get_ref<const std::string &>());
+    };
+
+    json games = json::array();
+    std::set<std::string> seen;
+    for (const auto &entry : node["games"]) {
+      if (!entry.is_object() || !entry.contains("id") || !is_text(entry["id"]) || !entry.contains("name") || !is_text(entry["name"])) {
+        error = std::format("each game must be an object with an 'id' and a 'name' of 1 to {} bytes without control characters", MAX_CHOICE_VALUE_LENGTH);
+        return false;
+      }
+      json game {{"id", entry["id"]}, {"name", entry["name"]}, {"categories", json::array()}, {"favorite", false}};
+      if (entry.contains("categories")) {
+        if (!entry["categories"].is_array() || !std::ranges::all_of(entry["categories"], is_text)) {
+          error = std::format("a game's 'categories' must be an array of names of 1 to {} bytes without control characters", MAX_CHOICE_VALUE_LENGTH);
+          return false;
+        }
+        game["categories"] = entry["categories"];
+      }
+      if (entry.contains("favorite")) {
+        if (!entry["favorite"].is_boolean()) {
+          error = "a game's 'favorite' must be a boolean";
+          return false;
+        }
+        game["favorite"] = entry["favorite"];
+      }
+      if (entry.contains("lastPlayed")) {
+        if (!entry["lastPlayed"].is_number_unsigned()) {
+          error = "a game's 'lastPlayed' must be a whole number of seconds since 1970";
+          return false;
+        }
+        game["lastPlayed"] = entry["lastPlayed"];
+      }
+      if (seen.insert(entry["id"].get<std::string>()).second) {
+        games.push_back(std::move(game));
+      }
+    }
+    out = std::move(games);
+    return true;
+  }
+
+  namespace {
+    /**
+     * @brief A plugin's games script, with where its list is remembered.
+     */
+    struct games_source_t {
+      std::string id;  ///< Plugin ID.
+      std::string name;  ///< Plugin name.
+      user_script_t script;  ///< The games script.
+      std::shared_ptr<game_list_t> list;  ///< The remembered list.
+    };
+
+    /**
+     * @brief Run a games script and remember its list, unless another request just did.
+     *
+     * @param source Script to run.
+     * @param asked When the list was asked for: one made since then will do.
+     * @return `false` when the script failed, which leaves the remembered list as it was.
+     */
+    bool make_game_list(const games_source_t &source, std::chrono::steady_clock::time_point asked) {
+      auto &list = *source.list;
+      std::scoped_lock running {list.running};
+      {
+        std::scoped_lock lock {list.mutex};
+        if (list.games && list.listed >= asked) {
+          return true;
+        }
+      }
+
+      // The script runs as the signed-in user, who can't write to the plugin's data folder itself
+      std::error_code ec;
+      fs::create_directories(source.script.data_dir, ec);
+      std::string reason;
+      if (!grant_users_modify(source.script.data_dir, reason)) {
+        BOOST_LOG(warning) << "Plugin ["sv << source.id << "]: couldn't let users write to ["sv << path_to_utf8(source.script.data_dir) << "]: "sv << reason;
+      }
+
+      std::string content;
+      json games;
+      const user_script_output_t output {"games", "list", "SUNSHINE_PLUGIN_GAMES_FILE", "Listing games", MAX_GAMES_FILE_SIZE};
+      if (run_user_script(source.script, output, content, reason)) {
+        if (const auto node = json::parse(content, nullptr, false); node.is_discarded()) {
+          reason = "the games script wrote invalid JSON";
+        } else if (!parse_games(node, games, reason)) {
+          reason = "the games script wrote a bad list: " + reason;
+        } else {
+          std::scoped_lock lock {list.mutex};
+          list.games = std::move(games);
+          list.listed = std::chrono::steady_clock::now();
+          return true;
+        }
+      }
+      BOOST_LOG(error) << "Plugin ["sv << source.id << "] couldn't list its games: "sv << reason;
+      return false;
+    }
+  }  // namespace
+
+  void list_games(const std::vector<std::string> &excluded, const nlohmann::json &app_overrides, const std::string &client_uuid, bool refresh, const std::function<void(const nlohmann::json &)> &answer) {
+    const auto asked = std::chrono::steady_clock::now();
+    auto &lists = game_lists();
+    std::vector<games_source_t> sources;
+    bool user_ready;
+    {
+      auto &reg = registry();
+      std::scoped_lock lock {reg.mutex, lists.mutex};
+      user_ready = reg.session_ready();
+      for (const auto &manifest : reg.manifests) {
+        if (manifest.scripts.games.empty() || !runs_for_streams(reg, manifest) || std::ranges::find(excluded, manifest.id) != excluded.end() || off_for_client(reg, manifest.id, client_uuid)) {
+          continue;
+        }
+        const auto options = stream_options(reg, manifest, app_overrides, client_uuid);
+        auto &source = sources.emplace_back(manifest.id, manifest.name);
+        source.script.command = script_command(manifest.dir / manifest.scripts.games);
+        source.script.data_dir = plugin_data_dir(reg.paths, manifest.id) / "games";
+        source.script.env = script_env(manifest, options, reg.paths);
+        source.script.runner = reg.runner;
+        source.script.timeout = reg.choices_timeout;
+        auto &list = lists.lists[manifest.id + '\n' + options.dump()];
+        if (!list) {
+          list = std::make_shared<game_list_t>();
+        }
+        source.list = list;
+      }
+    }
+    std::chrono::milliseconds max_age;
+    {
+      std::scoped_lock lock {lists.mutex};
+      max_age = lists.max_age;
+    }
+
+    // Runs the scripts of some of the plugins at the same time, and returns whether each worked
+    const auto make_lists = [&sources, asked](const std::vector<std::size_t> &wanted) {
+      std::vector<std::future<bool>> runs;
+      for (const auto index : wanted) {
+        runs.push_back(std::async(std::launch::async, make_game_list, std::cref(sources[index]), asked));
+      }
+      std::map<std::size_t, bool> worked;
+      for (std::size_t i = 0; i < runs.size(); ++i) {
+        worked[wanted[i]] = runs[i].get();
+      }
+      return worked;
+    };
+
+    std::vector<std::size_t> missing;
+    std::vector<std::size_t> stale;
+    for (std::size_t i = 0; user_ready && i < sources.size(); ++i) {
+      std::scoped_lock lock {sources[i].list->mutex};
+      if (refresh || !sources[i].list->games) {
+        missing.push_back(i);
+      } else if (asked - sources[i].list->listed >= max_age) {
+        stale.push_back(i);
+      }
+    }
+    const auto worked = make_lists(missing);
+
+    json libraries = json::array();
+    for (std::size_t i = 0; i < sources.size(); ++i) {
+      std::string status = "ok";
+      if (!user_ready) {
+        status = "no_user";
+      } else if (const auto it = worked.find(i); it != worked.end() && !it->second) {
+        status = "failed";
+      }
+      std::scoped_lock lock {sources[i].list->mutex};
+      libraries.push_back({
+        {"plugin", sources[i].id},
+        {"name", sources[i].name},
+        {"status", status},
+        {"stale", std::ranges::find(stale, i) != stale.end()},
+        {"games", sources[i].list->games.value_or(json::array())},
+      });
+    }
+    answer(libraries);
+
+    make_lists(stale);
+  }
+
+  void set_games_max_age_for_testing(std::chrono::milliseconds age) {
+    std::scoped_lock lock {game_lists().mutex};
+    game_lists().max_age = age;
   }
 
   bool parse_status(const nlohmann::json &node, nlohmann::json &out, std::string &error) {

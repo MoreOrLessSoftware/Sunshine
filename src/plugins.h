@@ -167,6 +167,7 @@ namespace plugins {
     std::string session_trace;  ///< Adds to a session's trace once it is complete. Runs as the signed-in user.
     std::string restore_displays;  ///< Undoes what the plugin did to the displays when asked to restore them.
     std::string launch;  ///< Runs in place of the application when the client sent the plugin launch arguments; the stream ends when it exits.
+    std::string games;  ///< Lists the games clients can have the launch script start. Runs as the signed-in user.
   };
 
   /**
@@ -501,6 +502,63 @@ namespace plugins {
    * @return What to run, or `std::nullopt` when the application runs as usual.
    */
   std::optional<launch_t> launch_command(const nlohmann::json &launch_args, const std::vector<std::string> &excluded, const nlohmann::json &app_overrides, const std::string &client_uuid);
+
+  /**
+   * @brief Largest list, in bytes, a games script may write.
+   */
+  constexpr std::size_t MAX_GAMES_FILE_SIZE = 4 * 1024 * 1024;
+
+  /**
+   * @brief Most games a games script may list.
+   */
+  constexpr std::size_t MAX_GAMES = 10000;
+
+  /**
+   * @brief Age from which a remembered list of games is made again.
+   */
+  constexpr std::chrono::milliseconds GAMES_MAX_AGE = std::chrono::minutes(1);
+
+  /**
+   * @brief Check the list a games script wrote.
+   *
+   * The list is an object whose `games` is an array of at most `MAX_GAMES` objects, each with an `id`, which the
+   * plugin's launch script takes as its `game` argument, and a `name`, and optionally `categories`, an array of
+   * names, `favorite`, and `lastPlayed`, in seconds since 1970. Texts are 1 to `MAX_CHOICE_VALUE_LENGTH` bytes without
+   * control characters.
+   *
+   * @param node Parsed JSON the script wrote.
+   * @param out Receives the games, each with exactly those fields and `lastPlayed` only when it's known, without
+   *            repeating an ID. Other fields are left out, so a script can't send clients what they shouldn't see.
+   * @param error Receives the reason when the list is rejected.
+   * @return `false` when the list is invalid.
+   */
+  bool parse_games(const nlohmann::json &node, nlohmann::json &out, std::string &error);
+
+  /**
+   * @brief List the games a client can start in place of an application.
+   *
+   * Runs the games scripts of the plugins that run for the application and the client, at the same time, each as the
+   * signed-in user with the option values that apply to them. The list goes in the file `SUNSHINE_PLUGIN_GAMES_FILE`
+   * names, as JSON (see `parse_games()`). Lists are remembered: one older than `GAMES_MAX_AGE` is still answered with
+   * right away, and made again afterwards. This takes as long as the scripts do, so don't call it from a thread that
+   * serves other requests.
+   *
+   * @param excluded IDs of the plugins the application opted out of.
+   * @param app_overrides The application's `plugin-options`.
+   * @param client_uuid UUID of the client, or empty for none.
+   * @param refresh Whether to run the scripts even when a list is remembered.
+   * @param answer Called once with an array of libraries in plugin order, each with the `plugin` ID, its `name`, a
+   *               `status` of `ok`, `failed` or `no_user` (no user is signed in), its `games`, and whether they are
+   *               `stale`: about to be made again.
+   */
+  void list_games(const std::vector<std::string> &excluded, const nlohmann::json &app_overrides, const std::string &client_uuid, bool refresh, const std::function<void(const nlohmann::json &)> &answer);
+
+  /**
+   * @brief Replace the age from which a remembered list of games is made again.
+   *
+   * @param age The age.
+   */
+  void set_games_max_age_for_testing(std::chrono::milliseconds age);
 
   /**
    * @brief Check whether a client turned a plugin off for its streams.

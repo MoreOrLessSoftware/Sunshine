@@ -114,6 +114,66 @@ Describe 'Steam plugin' {
         }
     }
 
+    Context 'games.ps1' {
+        BeforeAll {
+            # Runs the script and returns the list it wrote
+            function Get-List {
+                $file = "$TestDrive\games.json"
+                Remove-Item -LiteralPath $file -ErrorAction SilentlyContinue
+                $run = Invoke-Steam 'games.ps1' '' '' @{ SUNSHINE_PLUGIN_GAMES_FILE = $file }
+                $run.Code | Should -Be 0 -Because $run.Output
+                ([IO.File]::ReadAllText($file) | ConvertFrom-Json).games
+            }
+            function Set-Collection([string]$user, [string]$text) {
+                New-Item -ItemType Directory -Force "$steam\userdata\$user\config\cloudstorage" | Out-Null
+                [IO.File]::WriteAllText("$steam\userdata\$user\config\cloudstorage\cloud-storage-namespace-1.json", $text)
+            }
+            # As Steam stores them: a list of keys and entries, with each collection as JSON in a string
+            function Get-Entry([string]$id, [string]$name, [string]$added) {
+                $value = "{`"id`":`"$id`",`"name`":`"$name`",`"added`":[$added],`"removed`":[]}" | ConvertTo-Json
+                "[`"user-collections.$id`",{`"key`":`"user-collections.$id`",`"timestamp`":1,`"value`":$value}]"
+            }
+        }
+        AfterEach { Remove-Item -LiteralPath "$steam\userdata", "$steam\steamapps\appmanifest_30.acf", "$steam\steamapps\appmanifest_228980.acf" -Recurse -Force -ErrorAction SilentlyContinue }
+
+        It 'lists installed games with their collections' {
+            [IO.File]::WriteAllText("$steam\steamapps\appmanifest_30.acf", "`"AppState`"`n{`n`t`"appid`"`t`t`"30`"`n`t`"name`"`t`t`"Played`"`n`t`"StateFlags`"`t`t`"6`"`n`t`"installdir`"`t`t`"Played`"`n`t`"LastPlayed`"`t`t`"1798221678`"`n}`n")
+            Set-Collection 1 "[$(Get-Entry 'uc-a' "Caf$([char]0xE9)" '20,30,99'),$(Get-Entry 'uc-b' 'Racing' '20'),$(Get-Entry 'favorite' 'Favorites' '20'),[`"user-collections.uc-c`",{`"is_deleted`":true}],[`"other`",{`"value`":`"x`"}]]"
+            Set-Collection 2 "[$(Get-Entry 'uc-a' 'Someone else' '20')]"
+
+            $games = @(Get-List | Sort-Object id)
+            $games.id | Should -Be '10', '11', '20', '30'
+            $games[2].name | Should -Be "STAR WARS: Star  Racer$([char]0x2122)"
+            $games[2].categories | Should -Be "Caf$([char]0xE9)", 'Racing'
+            $games[2].favorite | Should -BeTrue
+            $games[3].categories -is [array] | Should -BeTrue
+            $games[3].lastPlayed | Should -Be 1798221678
+            $games[0].categories.Count | Should -Be 0
+            $games[0].favorite | Should -BeFalse
+            $games[0].PSObject.Properties.Name | Should -Not -Contain 'lastPlayed'
+        }
+
+        It 'leaves out hidden games, redistributables and those not installed yet' {
+            Set-Manifest $steam 228980 'Steamworks Common Redistributables' 'Steamworks Shared'
+            [IO.File]::WriteAllText("$steam\steamapps\appmanifest_30.acf", "`"AppState`"`n{`n`t`"appid`"`t`t`"30`"`n`t`"name`"`t`t`"Downloading`"`n`t`"StateFlags`"`t`t`"1026`"`n`t`"installdir`"`t`t`"Downloading`"`n}`n")
+            Set-Collection 1 "[$(Get-Entry 'hidden' 'Hidden' '10')]"
+            @(Get-List).id | Sort-Object | Should -Be '11', '20'
+        }
+
+        It 'uses the newest collections while Steam is closed' {
+            Set-ItemProperty "$key\ActiveProcess" ActiveUser 0
+            Set-Collection 1 "[$(Get-Entry 'uc-a' 'Old' '20')]"
+            Set-Collection 2 "[$(Get-Entry 'uc-a' 'New' '20')]"
+            (Get-Item "$steam\userdata\1\config\cloudstorage\*.json").LastWriteTime = (Get-Date).AddDays(-1)
+            (Get-List | Where-Object id -eq '20').categories | Should -Be 'New'
+        }
+
+        It 'lists the games without categories when the collections are not as expected' {
+            Set-Collection 1 'not json'
+            @(Get-List).Count | Should -Be 3
+        }
+    }
+
     Context 'launch.ps1' {
         It 'starts the game, says when it shows and ends with it' {
             $run = Invoke-Steam 'launch.ps1' 'star wars: star racer' "RUNNING 1`r`nstart /wait `"`" GAME 4 normal`r`nRUNNING 0"

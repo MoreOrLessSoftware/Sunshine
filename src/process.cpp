@@ -821,6 +821,11 @@ namespace proc {
     return _apps;
   }
 
+  std::optional<ctx_t> proc_t::find_app(const std::string &app_id) const {
+    const auto iter = std::ranges::find(_apps, app_id, &ctx_t::id);
+    return iter == _apps.end() ? std::nullopt : std::optional {*iter};
+  }
+
   // Gets application image from application list.
   // Returns image from assets directory if found there.
   // Returns default image if image configuration is not set.

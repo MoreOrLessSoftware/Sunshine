@@ -509,6 +509,8 @@ INSTANTIATE_TEST_SUITE_P(
     invalid_manifest_t {"OrderNotInteger", R"({"id":"p","order":1.5})", "'order' must be an integer"},
     invalid_manifest_t {"ElevatedNotBoolean", R"({"id":"p","elevated":"yes"})", "'elevated' must be a boolean"},
     invalid_manifest_t {"ManagesDisplayNotBoolean", R"({"id":"p","manages_display":1})", "'manages_display' must be a boolean"},
+    invalid_manifest_t {"GamesWithoutLaunch", R"({"id":"p","scripts":{"games":"exists.ps1"}})", "needs a 'launch' script"},
+    invalid_manifest_t {"GamesNotString", R"({"id":"p","scripts":{"games":1}})", "'games' must be a string"},
     invalid_manifest_t {"LaunchWaitTooLong", R"({"id":"p","launch_wait":76})", "'launch_wait' must be a whole number from 0 to 75"},
     invalid_manifest_t {"LaunchWaitNotANumber", R"({"id":"p","launch_wait":"5"})", "'launch_wait' must be a whole number from 0 to 75"},
     invalid_manifest_t {"IdleOnlyNotBoolean", R"({"id":"p","idle_only":"yes"})", "'idle_only' must be a boolean"},
@@ -6203,6 +6205,232 @@ TEST_F(PluginsTest, TheAppEndsWhenTheLaunchScriptDoes) {
   ASSERT_EQ(process.execute(1, session), 0);
   EXPECT_EQ(process.running(), 1);
   process.terminate();
+}
+
+TEST(PluginsGamesTest, ParseGamesReadsEntries) {
+  const json list = json::parse(R"({"games":[
+    {"id":"1","name":"One","categories":["A","B"],"favorite":true,"lastPlayed":1798221678,"path":"C:/secret"},
+    {"id":"2","name":"Two"},
+    {"id":"1","name":"Again"}
+  ],"later":1})");
+  json games;
+  std::string error;
+  ASSERT_TRUE(plugins::parse_games(list, games, error)) << error;
+  EXPECT_EQ(games, json::parse(R"([
+    {"id":"1","name":"One","categories":["A","B"],"favorite":true,"lastPlayed":1798221678},
+    {"id":"2","name":"Two","categories":[],"favorite":false}
+  ])"));
+}
+
+/**
+ * @brief A list a games script wrote that should be rejected, and the error it should produce.
+ */
+struct invalid_games_t {
+  const char *name;  ///< Stable parameter name.
+  json list;  ///< The list.
+  const char *expected_error;  ///< Text expected in the error.
+};
+
+/**
+ * @brief Parameterized fixture for rejected lists of games.
+ */
+class InvalidGamesTest: public testing::TestWithParam<invalid_games_t> {};
+
+TEST_P(InvalidGamesTest, IsRejected) {
+  json games;
+  std::string error;
+  EXPECT_FALSE(plugins::parse_games(GetParam().list, games, error));
+  EXPECT_TRUE(error.contains(GetParam().expected_error)) << error;
+}
+
+INSTANTIATE_TEST_SUITE_P(
+  Lists,
+  InvalidGamesTest,
+  testing::Values(
+    invalid_games_t {"NotObject", json::array(), "must be an object with a 'games' array"},
+    invalid_games_t {"GamesNotArray", json::parse(R"({"games":{}})"), "must be an object with a 'games' array"},
+    invalid_games_t {"TooMany", {{"games", json(std::vector<int>(plugins::MAX_GAMES + 1))}}, "more than 10000 games"},
+    invalid_games_t {"EntryNotObject", json::parse(R"({"games":["1"]})"), "'id' and a 'name'"},
+    invalid_games_t {"NoName", json::parse(R"({"games":[{"id":"1"}]})"), "'id' and a 'name'"},
+    invalid_games_t {"IdNotString", json::parse(R"({"games":[{"id":1,"name":"a"}]})"), "'id' and a 'name'"},
+    invalid_games_t {"ControlCharacter", json::parse(R"({"games":[{"id":"1","name":"a\nb"}]})"), "'id' and a 'name'"},
+    invalid_games_t {"CategoriesNotArray", json::parse(R"({"games":[{"id":"1","name":"a","categories":"b"}]})"), "'categories' must be an array"},
+    invalid_games_t {"EmptyCategory", json::parse(R"({"games":[{"id":"1","name":"a","categories":[""]}]})"), "'categories' must be an array"},
+    invalid_games_t {"FavoriteNotBoolean", json::parse(R"({"games":[{"id":"1","name":"a","favorite":1}]})"), "'favorite' must be a boolean"},
+    invalid_games_t {"LastPlayedNegative", json::parse(R"({"games":[{"id":"1","name":"a","lastPlayed":-1}]})"), "'lastPlayed' must be a whole number"}
+  ),
+  [](const testing::TestParamInfo<invalid_games_t> &info) {
+    return std::string(info.param.name);
+  }
+);
+
+/**
+ * @brief Fixture with two plugins that list games, and one that is off.
+ */
+class PluginsListGamesTest: public PluginsTest {
+protected:
+  void SetUp() override {
+    PluginsTest::SetUp();
+    const json scripts {{"launch", "launch.ps1"}, {"games", "games.ps1"}};
+    const json options = json::parse(R"([{"id":"mode","type":"string","label":"Mode","default":"a"}])");
+    write_plugin(builtin_dir, "one", {{"id", "one"}, {"name", "One"}, {"order", 1}, {"scripts", scripts}, {"options", options}});
+    write_plugin(builtin_dir, "two", {{"id", "two"}, {"name", "Two"}, {"order", 2}, {"scripts", scripts}});
+    write_plugin(builtin_dir, "off", {{"id", "off"}, {"order", 3}, {"scripts", scripts}});
+    write_plugin(builtin_dir, "none", {{"id", "none"}, {"order", 4}, {"scripts", {{"launch", "launch.ps1"}}}});
+    write_text(state_file, R"({"plugins":{"one":{"installed":true,"active":true},"two":{"installed":true,"active":true},"off":{"installed":true,"active":false},"none":{"installed":true,"active":true}}})");
+    plugins::load(paths());
+    const auto session_check = [this] {
+      return user_ready;
+    };
+    plugins::set_session_check_for_testing(session_check, 1ms);
+    // Lists a game named after the plugin and how many times a script ran
+    plugins::set_script_runner_for_testing([this](const std::string &command, bool elevated, const std::map<std::string, std::string> &env, const fs::path &working_dir, const fs::path &log_file, std::stop_token) {
+      std::scoped_lock lock {calls_mutex};
+      calls.push_back({command, elevated, env, working_dir, log_file});
+      if (const auto &id = env.at("SUNSHINE_PLUGIN_ID"); id != failing) {
+        write_text(fs::path(env.at("SUNSHINE_PLUGIN_GAMES_FILE")), content.empty() ? json {{"games", {{{"id", id}, {"name", std::to_string(calls.size())}}}}}.dump() : content);
+      }
+      return runner_exit_code;
+    });
+  }
+
+  void TearDown() override {
+    plugins::set_games_max_age_for_testing(plugins::GAMES_MAX_AGE);
+    PluginsTest::TearDown();
+  }
+
+  /**
+   * @brief List the games, checking that there's one answer.
+   *
+   * @param excluded Plugins the application opted out of.
+   * @param app_overrides The application's plugin options.
+   * @param client Client UUID.
+   * @param refresh Whether to run the scripts even when a list is remembered.
+   * @return The libraries.
+   */
+  static json list(const std::vector<std::string> &excluded = {}, const json &app_overrides = json::object(), const std::string &client = {}, bool refresh = false) {
+    json answered;
+    int answers = 0;
+    plugins::list_games(excluded, app_overrides, client, refresh, [&](const json &libraries) {
+      answered = libraries;
+      ++answers;
+    });
+    EXPECT_EQ(answers, 1);
+    return answered;
+  }
+
+  bool user_ready = true;  ///< Whether a user is signed in.
+  std::string failing;  ///< ID of the plugin whose script writes no list.
+  std::string content;  ///< What the scripts write instead of their list, or empty.
+};
+
+TEST_F(PluginsListGamesTest, ListsTheGamesOfEveryPluginThatIsOn) {
+  const auto libraries = list();
+  ASSERT_EQ(libraries.size(), 2);
+  EXPECT_EQ(libraries[0]["plugin"], "one");
+  EXPECT_EQ(libraries[0]["name"], "One");
+  EXPECT_EQ(libraries[0]["status"], "ok");
+  EXPECT_EQ(libraries[0]["stale"], false);
+  EXPECT_EQ(libraries[0]["games"][0]["id"], "one");
+  EXPECT_EQ(libraries[1]["plugin"], "two");
+
+  ASSERT_EQ(calls.size(), 2);
+  for (const auto &call : calls) {
+    const auto dir = data_dir / call.env.at("SUNSHINE_PLUGIN_ID") / "games";
+    EXPECT_FALSE(call.elevated);
+    EXPECT_EQ(call.working_dir, dir);
+    EXPECT_EQ(fs::path(call.env.at("SUNSHINE_PLUGIN_GAMES_FILE")).parent_path(), dir);
+    EXPECT_FALSE(fs::exists(call.env.at("SUNSHINE_PLUGIN_GAMES_FILE")));
+  }
+}
+
+TEST_F(PluginsListGamesTest, FollowsTheApplicationAndTheClient) {
+  std::string error;
+  ASSERT_EQ(plugins::set_client_overrides("tv", json::parse(R"({"two":{"active":false}})"), error), plugins::result_e::ok) << error;
+
+  auto libraries = list({"one"});
+  ASSERT_EQ(libraries.size(), 1);
+  EXPECT_EQ(libraries[0]["plugin"], "two");
+  EXPECT_TRUE(list({"one"}, json::object(), "tv").empty());
+
+  // An application with an option of its own gets a list of its own
+  calls.clear();
+  list({"two"});
+  libraries = list({"two"}, json::parse(R"({"one":{"mode":"b"}})"));
+  ASSERT_EQ(calls.size(), 2);
+  EXPECT_EQ(calls[0].env.at("SUNSHINE_PLUGIN_OPT_MODE"), "a");
+  EXPECT_EQ(calls[1].env.at("SUNSHINE_PLUGIN_OPT_MODE"), "b");
+  EXPECT_EQ(libraries[0]["games"][0]["name"], "2");
+}
+
+TEST_F(PluginsListGamesTest, RemembersTheListUntilItIsOldOrARefresh) {
+  EXPECT_EQ(list({"two"})[0]["games"][0]["name"], "1");
+  EXPECT_EQ(list({"two"})[0]["games"][0]["name"], "1");
+  EXPECT_EQ(calls.size(), 1);
+
+  const auto refreshed = list({"two"}, json::object(), {}, true);
+  EXPECT_EQ(refreshed[0]["games"][0]["name"], "2");
+  EXPECT_EQ(refreshed[0]["stale"], false);
+
+  // An old list is answered with, then made again
+  plugins::set_games_max_age_for_testing(0ms);
+  const auto old = list({"two"});
+  EXPECT_EQ(old[0]["games"][0]["name"], "2");
+  EXPECT_EQ(old[0]["stale"], true);
+  EXPECT_EQ(calls.size(), 3);
+  plugins::set_games_max_age_for_testing(plugins::GAMES_MAX_AGE);
+  EXPECT_EQ(list({"two"})[0]["games"][0]["name"], "3");
+
+  plugins::load(paths());
+  EXPECT_EQ(list({"two"})[0]["games"][0]["name"], "4");
+}
+
+TEST_F(PluginsListGamesTest, RequestsAtTheSameTimeShareARun) {
+  std::atomic<bool> started {false};
+  std::atomic<int> runs {0};
+  plugins::set_script_runner_for_testing([&](const std::string &, bool, const std::map<std::string, std::string> &env, const fs::path &, const fs::path &, std::stop_token) {
+    ++runs;
+    started = true;
+    std::this_thread::sleep_for(500ms);
+    write_text(fs::path(env.at("SUNSHINE_PLUGIN_GAMES_FILE")), R"({"games":[{"id":"1","name":"Shared"}]})");
+    return 0;
+  });
+  auto first = std::async(std::launch::async, [] {
+    return list({"two"});
+  });
+  while (!started) {
+    std::this_thread::sleep_for(1ms);
+  }
+  EXPECT_EQ(list({"two"})[0]["games"][0]["name"], "Shared");
+  EXPECT_EQ(first.get()[0]["games"][0]["name"], "Shared");
+  EXPECT_EQ(runs, 1);
+}
+
+TEST_F(PluginsListGamesTest, AFailedScriptKeepsTheLastList) {
+  failing = "one";
+  auto libraries = list();
+  EXPECT_EQ(libraries[0]["status"], "failed");
+  EXPECT_TRUE(libraries[0]["games"].empty());
+  EXPECT_EQ(libraries[1]["status"], "ok");
+
+  failing.clear();
+  EXPECT_EQ(list()[0]["status"], "ok");
+
+  for (const std::string bad : {"not json", "[]"}) {
+    content = bad;
+    libraries = list({}, json::object(), {}, true);
+    EXPECT_EQ(libraries[0]["status"], "failed");
+    EXPECT_EQ(libraries[0]["games"][0]["id"], "one");
+  }
+}
+
+TEST_F(PluginsListGamesTest, NeedsASignedInUser) {
+  user_ready = false;
+  const auto libraries = list();
+  ASSERT_EQ(libraries.size(), 2);
+  EXPECT_EQ(libraries[0]["status"], "no_user");
+  EXPECT_TRUE(libraries[0]["games"].empty());
+  EXPECT_TRUE(calls.empty());
 }
 
 /**

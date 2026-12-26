@@ -207,6 +207,14 @@ namespace proc {
      */
     std::vector<ctx_t> &get_apps();
     /**
+     * @brief Find an application.
+     *
+     * @param app_id Application ID.
+     * @return The application, or `std::nullopt` when there's none with that ID.
+     */
+    std::optional<ctx_t> find_app(const std::string &app_id) const;
+
+    /**
      * @brief Get app image.
      *
      * @param app_id App ID.

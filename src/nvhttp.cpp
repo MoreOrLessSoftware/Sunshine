@@ -12,6 +12,7 @@
 #include <format>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <utility>
 
 // lib includes
@@ -1399,6 +1400,8 @@ namespace nvhttp {
     tree.put("root.MlSessionTrace", 1);
     // Clients may send arguments for plugins at launch
     tree.put("root.MlLaunchArgs", 1);
+    // Clients may ask for the games plugins can start in place of an app
+    tree.put("root.MlGames", 1);
 
     if (!config::nvhttp.external_ip.empty()) {
       tree.put("root.ExternalIP", config::nvhttp.external_ip);
@@ -1831,6 +1834,39 @@ namespace nvhttp {
   }
 
   /**
+   * @brief List the games the client can start in place of an app, by sending their plugin launch arguments.
+   *
+   * Which plugins list games, and with which options, depends on the app in `appid`. `refresh=1` makes the lists again.
+   *
+   * @param response HTTP response object to populate.
+   * @param request HTTP request data from the client.
+   */
+  void games(resp_https_t response, req_https_t request) {
+    print_req<SunshineHTTPS>(request);
+
+    const auto args = request->parse_query_string();
+    const auto app = proc::proc.find_app(get_arg(args, "appid", ""));
+    if (!app) {
+      write_json(response, SimpleWeb::StatusCode::client_error_not_found, {{"status", "error"}, {"message", "There's no such app"}});
+      return;
+    }
+    std::string client_uuid;
+    {
+      std::lock_guard lock {client_auth_mutex()};
+      client_uuid = last_verified_client_uuid;
+    }
+
+    // The plugins' scripts can take seconds, which mustn't hold up other requests
+    std::thread([response, client_uuid, excluded = app->exclude_plugins, options = app->plugin_options, refresh = get_arg(args, "refresh", "") == "1"]() mutable {
+      plugins::list_games(excluded, options, client_uuid, refresh, [&response](const nlohmann::json &libraries) {
+        write_json(response, SimpleWeb::StatusCode::success_ok, {{"libraries", libraries}});
+        // Sends it: the plugins may go on to make their lists again
+        response.reset();
+      });
+    }).detach();
+  }
+
+  /**
    * @brief List the commands the client can run from its overlay menu now.
    *
    * @param response HTTP response object to populate.
@@ -2056,6 +2092,7 @@ namespace nvhttp {
       resume(host_audio, resp, req);
     };
     https_server.resource["^/cancel$"]["GET"] = cancel;
+    https_server.resource["^/games$"]["GET"] = games;
     https_server.resource["^/clientcommands$"]["GET"] = clientcommands;
     https_server.resource["^/runclientcommand$"]["GET"] = runclientcommand;
     https_server.resource["^/sessiontrace$"]["POST"] = sessiontrace;
