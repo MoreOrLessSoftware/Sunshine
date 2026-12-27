@@ -318,6 +318,9 @@
               {{ $t('plugins.update_check_failed', {error: plugin.update.error}) }}
             </div>
 
+            <!-- Next to the buttons above, since the page can be long -->
+            <div v-if="errors[plugin.id]" class="alert alert-danger py-2 mb-2 text-break" role="alert">{{ errors[plugin.id] }}</div>
+
             <div v-if="plugin.notice" class="alert alert-info py-2 mb-2" role="note">
               {{ plugin.notice }}
               <a v-if="plugin.notice_url" :href="plugin.notice_url" target="_blank" rel="noopener noreferrer">{{ $t('plugins.notice_link') }}</a>
@@ -397,9 +400,8 @@
                   </button>
                 </div>
               </plugin-options-form>
+              <div v-if="saveErrors[plugin.id]" class="alert alert-danger py-2 mt-2 mb-0 text-break" role="alert">{{ saveErrors[plugin.id] }}</div>
             </div>
-
-            <div v-if="errors[plugin.id]" class="alert alert-danger py-2 mt-2 mb-0">{{ errors[plugin.id] }}</div>
           </template>
         </div>
 
@@ -534,6 +536,7 @@ Add-Content -Path $file -Value "Stream started for $env:SUNSHINE_CLIENT_NAME at 
         drafts: {},
         logs: {},
         errors: {},
+        saveErrors: {},  // from saving options, shown next to that button
         saving: {},
         pollTimer: null,
         // OVERVIEW_VIEW for every plugin, 'apps' for the application grid, GUIDE_VIEW for the guide, otherwise the ID
@@ -707,11 +710,11 @@ Add-Content -Path $file -Value "Stream started for $env:SUNSHINE_CLIENT_NAME at 
       },
 
       /**
-       * Send a JSON POST to a plugin endpoint and report failures on the plugin's page.
+       * Send a JSON POST to a plugin endpoint and report failures on the plugin's page, in `errors` unless told otherwise.
        * Returns the response body, or false when the request failed.
        */
-      async post(plugin, url, payload) {
-        this.errors[plugin.id] = null;
+      async post(plugin, url, payload, errors = this.errors) {
+        errors[plugin.id] = null;
         try {
           const response = await apiFetch(url, {
             method: 'POST',
@@ -720,13 +723,13 @@ Add-Content -Path $file -Value "Stream started for $env:SUNSHINE_CLIENT_NAME at 
           });
           const result = await response.json();
           if (!response.ok || result.status !== true) {
-            this.errors[plugin.id] = result.error || this.i18n.t('plugins.action_failure');
+            errors[plugin.id] = result.error || this.i18n.t('plugins.action_failure');
             return false;
           }
           return result;
         } catch (error) {
           console.error('Plugin request failed', error);
-          this.errors[plugin.id] = this.i18n.t('plugins.action_failure');
+          errors[plugin.id] = this.i18n.t('plugins.action_failure');
           return false;
         }
       },
@@ -798,7 +801,7 @@ Add-Content -Path $file -Value "Stream started for $env:SUNSHINE_CLIENT_NAME at 
         const options = optionsToSave(plugin, this.drafts[plugin.id]);
 
         this.saving[plugin.id] = true;
-        const result = await this.post(plugin, './api/plugins/config', {options});
+        const result = await this.post(plugin, './api/plugins/config', {options}, this.saveErrors);
         this.saving[plugin.id] = false;
         // While the apply script runs the draft stays, so a failure leaves the edits ready to save again.
         if (result && !result.applying) {

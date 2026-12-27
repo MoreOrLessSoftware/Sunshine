@@ -1448,6 +1448,14 @@ p {
     border: 1px solid var(--color-border);
 }
 
+/* Looks like a link, so without the shadow and movement of a button. */
+.btn-link,
+.btn-link:hover,
+.btn-link:active {
+    box-shadow: none;
+    transform: none;
+}
+
 /* Align SVG icons inside buttons. */
 .btn .icon,
 .btn svg {
