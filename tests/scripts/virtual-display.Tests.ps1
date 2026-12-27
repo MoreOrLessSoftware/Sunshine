@@ -3,65 +3,15 @@ BeforeAll {
 
     $script:pluginDir = Join-Path $PSScriptRoot "..\..\src_assets\windows\assets\plugins\virtual-display"
     . (Join-Path $pluginDir "vdisplay.ps1")
+    . (Join-Path $pluginDir "color.ps1")
 
     function New-Mode([int]$Width, [int]$Height, [int]$Frequency = 60) {
         [pscustomobject]@{ Width = $Width; Height = $Height; Frequency = $Frequency }
-    }
-
-    # The resolutions SudoVDA offers for a display created at a resolution
-    function Get-DriverModes([int]$Width, [int]$Height) {
-        New-Mode 800 600
-        New-Mode 1280 720
-        New-Mode 1366 768
-        New-Mode 1920 1080
-        New-Mode 2560 1440
-        New-Mode 3840 2160
-        foreach ($percent in 100, 50, 75, 125, 150) {
-            New-Mode ([Math]::Floor($Width * $percent / 100)) ([Math]::Floor($Height * $percent / 100))
-        }
-    }
-
-    function Select-Size([int]$Width, [int]$Height, $Current) {
-        $size = Select-StreamResolution (Get-DriverModes 1720 1440) $Width $Height $Current
-        "$($size.Width)x$($size.Height)"
     }
 }
 
 AfterAll {
     Remove-Item Env:\SUNSHINE_PLUGIN_DATA_DIR -ErrorAction SilentlyContinue
-}
-
-Describe "Select-StreamResolution" {
-    It "picks <Expected> for <Share>% of a 3440x1440 display" -TestCases @(
-        @{ Share = 30; Width = 1032; Expected = "1720x1440" }
-        @{ Share = 40; Width = 1376; Expected = "1720x1440" }
-        @{ Share = 50; Width = 1720; Expected = "1720x1440" }
-        @{ Share = 60; Width = 2064; Expected = "1720x1440" }
-        @{ Share = 70; Width = 2408; Expected = "2560x1440" }
-    ) {
-        Select-Size $Width 1440 (New-Mode 1720 1440) | Should -Be $Expected
-    }
-
-    It "goes back to the stream's own resolution" {
-        Select-Size 1720 1440 (New-Mode 2560 1440) | Should -Be "1720x1440"
-    }
-
-    It "leaves a resolution that no longer suits the stream" {
-        Select-Size 1032 1440 (New-Mode 2560 1440) | Should -Be "1290x1080"
-    }
-
-    It "replaces a resolution that would be enlarged" {
-        Select-Size 2400 1350 (New-Mode 1920 1080) | Should -Be "2560x1440"
-    }
-
-    It "uses the largest resolution when the stream is larger than all of them" {
-        Select-Size 7680 4320 (New-Mode 1920 1080) | Should -Be "3840x2160"
-    }
-
-    It "keeps the current resolution when the display lists none" {
-        $size = Select-StreamResolution @() 1920 1080 (New-Mode 1720 1440)
-        "$($size.Width)x$($size.Height)" | Should -Be "1720x1440"
-    }
 }
 
 Describe "Select-VirtualRefreshRate" {
@@ -75,8 +25,9 @@ Describe "Select-VirtualRefreshRate" {
         Select-VirtualRefreshRate @(60, 90, 120, 240) 97 | Should -Be 120
     }
 
-    It "takes the highest rate when none is high enough" {
-        Select-VirtualRefreshRate @(60, 240, 120) 480 | Should -Be 240
+    It "takes none when none is high enough" {
+        Select-VirtualRefreshRate @(60, 240, 120) 480 | Should -BeNullOrEmpty
+        Select-VirtualRefreshRate @() 60 | Should -BeNullOrEmpty
     }
 }
 
@@ -96,6 +47,127 @@ Describe "Get-StreamRefreshRate" {
         $env:SUNSHINE_CLIENT_FPS = "60"
         $env:SUNSHINE_PLUGIN_OPT_FPS_MULTIPLIER = "1"
         Get-StreamRefreshRate | Should -Be 60
+    }
+}
+
+Describe "New-VirtualDisplay" {
+    BeforeAll {
+        $displayHelpers = Join-Path $TestDrive "helpers.ps1"
+        Set-Content -LiteralPath $displayHelpers -Value ""
+        $script:steps = [Collections.Generic.List[string]]::new()
+        Mock Start-Vdisplay {
+            $steps.Add("start $($Arguments -join ' ')")
+            $process = [pscustomobject]@{ ExitCode = $exitCode; Ready = $ready }
+            $process | Add-Member ScriptMethod WaitForExit { if ($args.Count -gt 0) { $this.Ready } } -PassThru
+        }
+        Mock Switch-ToExtendMode { $steps.Add("extend") }
+        Mock Get-DisplaysOn { $steps.Add("record"); , @("physical") }
+        Mock Restore-DisplaysOn { $steps.Add("restore $Before") }
+        Mock Enable-VirtualDisplayWideColor { $steps.Add("color") }
+        Mock Start-Sleep { $steps.Add("settle $Seconds") }
+    }
+
+    BeforeEach {
+        $steps.Clear()
+        $script:exitCode = 0
+        $script:ready = $true
+        $env:SUNSHINE_PLUGIN_OPT_EXCLUSIVE = "false"
+        $env:SUNSHINE_PLUGIN_OPT_SHARED = "false"
+        $env:SUNSHINE_PLUGIN_OPT_HDR = "client"
+        $env:SUNSHINE_PLUGIN_OPT_SDR_10BIT = "false"
+        $env:SUNSHINE_PLUGIN_OPT_SETTLE_SECONDS = "0"
+    }
+
+    AfterAll {
+        Remove-Item Env:\SUNSHINE_PLUGIN_OPT_EXCLUSIVE, Env:\SUNSHINE_PLUGIN_OPT_SHARED, Env:\SUNSHINE_PLUGIN_OPT_HDR, Env:\SUNSHINE_PLUGIN_OPT_SDR_10BIT, Env:\SUNSHINE_PLUGIN_OPT_SETTLE_SECONDS -ErrorAction SilentlyContinue
+    }
+
+    It "keeps the displays that were on" {
+        New-VirtualDisplay 239.44
+        $steps | Should -Be @("record", "start start --fps 239.44 --primary", "restore physical")
+    }
+
+    It "passes on the options and a resolution" {
+        $env:SUNSHINE_PLUGIN_OPT_EXCLUSIVE = "true"
+        $env:SUNSHINE_PLUGIN_OPT_SHARED = "true"
+        $env:SUNSHINE_PLUGIN_OPT_HDR = "on"
+        $env:SUNSHINE_PLUGIN_OPT_SDR_10BIT = "true"
+        $env:SUNSHINE_PLUGIN_OPT_SETTLE_SECONDS = "3"
+        New-VirtualDisplay 240 1920 2160
+        $steps | Should -Be @("start start --fps 240 --width 1920 --height 2160 --name Sunshine --exclusive --hdr true", "color", "settle 3")
+    }
+
+    It "turns HDR off" {
+        $env:SUNSHINE_PLUGIN_OPT_HDR = "off"
+        New-VirtualDisplay 60
+        $steps[1] | Should -Be "start start --fps 60 --primary --no-hdr"
+    }
+
+    It "switches to extend mode when the display is slow to appear" {
+        $script:ready = $false
+        New-VirtualDisplay 60
+        $steps | Should -Contain "extend"
+    }
+
+    It "still creates the display without the Display Manager helpers" {
+        $displayHelpers = Join-Path $TestDrive "missing.ps1"
+        New-VirtualDisplay 60
+        $steps | Should -Be @("start start --fps 60 --primary")
+    }
+
+    It "fails when vdisplay does" {
+        $script:exitCode = 1
+        { New-VirtualDisplay 60 } | Should -Throw "*exit code 1*"
+        $steps | Should -Not -Contain "restore physical"
+    }
+}
+
+Describe "Reset-VirtualDisplay" {
+    BeforeAll {
+        $script:steps = [Collections.Generic.List[string]]::new()
+        Mock Invoke-Vdisplay { $steps.Add("$Arguments"); $stopCode }
+        Mock Get-StreamRefreshRate { 240 }
+        Mock New-VirtualDisplay {
+            $steps.Add("create ${Width}x${Height}@$RefreshRate")
+            if ($steps.Count -le 1 + $failures) { throw "no display" }
+        }
+    }
+
+    BeforeEach {
+        $steps.Clear()
+        $script:stopCode = 0
+        $script:failures = 0
+        $retrySeconds = 15
+    }
+
+    It "removes the display before creating it for the client" {
+        Reset-VirtualDisplay (New-Mode 1920 2160 120)
+        $steps | Should -Be @("stop", "create 0x0@240")
+    }
+
+    It "goes back to the previous mode when the client's fails" {
+        $script:failures = 1
+        $output = Reset-VirtualDisplay (New-Mode 1920 2160 120)
+        $steps | Should -Be @("stop", "create 0x0@240", "create 1920x2160@120")
+        ($output -join "`n") | Should -Match "could not create the virtual display for the client: no display"
+    }
+
+    It "fails when the previous mode fails too" {
+        $script:failures = 2
+        { Reset-VirtualDisplay (New-Mode 1920 2160 120) } | Should -Throw "*no display*"
+    }
+
+    It "doesn't try again without enough time left" {
+        $script:failures = 1
+        $retrySeconds = 0
+        { Reset-VirtualDisplay (New-Mode 1920 2160 120) } | Should -Throw "*no time left*"
+        $steps | Should -Be @("stop", "create 0x0@240")
+    }
+
+    It "creates nothing when the display can't be removed" {
+        $script:stopCode = 1
+        { Reset-VirtualDisplay (New-Mode 1920 2160 120) } | Should -Throw "*vdisplay stop failed*"
+        $steps | Should -Be @("stop")
     }
 }
 
@@ -119,6 +191,7 @@ Describe "Set-VirtualDisplayMode" {
         $stub = Join-Path $TestDrive "display.ps1"
         Set-Content -LiteralPath $stub -Value ""
         $displayHelpers = $stub
+        Mock Reset-VirtualDisplay { $script:reset = "$($Previous.Width)x$($Previous.Height)@$($Previous.Frequency)" }
         $script:physical = [pscustomobject]@{ Name = "DISPLAY1"; Active = $true; Primary = $false; DevicePath = "\\?\DISPLAY#BNQ7F5E#1" }
         $script:virtual = [pscustomobject]@{ Name = "DISPLAY6"; Active = $true; Primary = $true; DevicePath = "\\?\DISPLAY#SMKD1CE#1" }
     }
@@ -128,7 +201,8 @@ Describe "Set-VirtualDisplayMode" {
         [DisplayManager]::Modes = @((New-Mode 1720 1440 120), (New-Mode 1720 1440 240), (New-Mode 2560 1440 60), (New-Mode 2560 1440 120))
         [DisplayManager]::Current = New-Mode 1720 1440 120
         [DisplayManager]::Set = ""
-        $env:SUNSHINE_CLIENT_WIDTH = "2408"
+        $script:reset = ""
+        $env:SUNSHINE_CLIENT_WIDTH = "2560"
         $env:SUNSHINE_CLIENT_HEIGHT = "1440"
         $env:SUNSHINE_CLIENT_FPS = "120"
         $env:SUNSHINE_PLUGIN_OPT_FPS_MULTIPLIER = "1"
@@ -139,9 +213,32 @@ Describe "Set-VirtualDisplayMode" {
         Remove-Item Env:\SUNSHINE_CLIENT_WIDTH, Env:\SUNSHINE_CLIENT_HEIGHT, Env:\SUNSHINE_CLIENT_FPS, Env:\SUNSHINE_PLUGIN_OPT_FPS_MULTIPLIER, Env:\SUNSHINE_PLUGIN_OPT_REAPPLY_ON_RESUME -ErrorAction SilentlyContinue
     }
 
-    It "switches the virtual display" {
+    It "switches to the client's resolution when the display has it" {
         Set-VirtualDisplayMode
         [DisplayManager]::Set | Should -Be "DISPLAY6 2560x1440@120"
+        $reset | Should -BeNullOrEmpty
+    }
+
+    It "creates the display again when it doesn't have the resolution" {
+        $env:SUNSHINE_CLIENT_WIDTH = "2408"
+        Set-VirtualDisplayMode
+        $reset | Should -Be "1720x1440@120"
+        [DisplayManager]::Set | Should -BeNullOrEmpty
+    }
+
+    It "creates the display again when it only has lower refresh rates" {
+        $env:SUNSHINE_CLIENT_FPS = "240"
+        Set-VirtualDisplayMode
+        $reset | Should -Be "1720x1440@120"
+        [DisplayManager]::Set | Should -BeNullOrEmpty
+    }
+
+    It "keeps a higher refresh rate when the display doesn't have the client's" {
+        $env:SUNSHINE_CLIENT_WIDTH = "1720"
+        $env:SUNSHINE_CLIENT_FPS = "90"
+        Set-VirtualDisplayMode
+        $reset | Should -BeNullOrEmpty
+        [DisplayManager]::Set | Should -BeNullOrEmpty
     }
 
     It "does nothing when the display already suits the client" {
@@ -161,6 +258,7 @@ Describe "Set-VirtualDisplayMode" {
     It "never changes a physical display" {
         [DisplayManager]::Targets = @($physical)
         Set-VirtualDisplayMode
+        $reset | Should -BeNullOrEmpty
         [DisplayManager]::Set | Should -BeNullOrEmpty
     }
 

@@ -110,7 +110,7 @@ function Restore-DisplaysOn($Before) {
     try {
         if ($turnedOff.Count -gt 0) {
             Write-Output "Windows turned off $(($turnedOff | ForEach-Object { Get-DisplayLabel $_ }) -join ', ') with its saved layout for these displays; switching to extend mode to turn them back on"
-            & (Join-Path $env:windir 'System32\DisplaySwitch.exe') /extend
+            Switch-ToExtendMode
 
             # DisplaySwitch returns before Windows has changed the layout
             $deadline = (Get-Date).AddSeconds(5)
@@ -156,60 +156,125 @@ function Get-StreamRefreshRate {
     return $fps * [decimal]$env:SUNSHINE_PLUGIN_OPT_FPS_MULTIPLIER
 }
 
-# Picks the display resolution that suits a stream best from those in $Modes: the stream's own when it is there,
-# otherwise the one whose picture fills the most of the stream, without black bars. Resolutions that would be enlarged
-# to fit are only used when there is nothing else. $Current is kept unless another fills noticeably more, since changing
-# the resolution disturbs the application.
-function Select-StreamResolution($Modes, [int]$Width, [int]$Height, $Current) {
-    $measure = {
-        param($mode)
-        $scale = [Math]::Min($Width / $mode.Width, $Height / $mode.Height)
-        [pscustomobject]@{
-            Width = [int]$mode.Width
-            Height = [int]$mode.Height
-            Pixels = [long]$mode.Width * $mode.Height
-            Enlarged = $scale -gt 1
-            Fill = [Math]::Round($scale * $scale * $mode.Width * $mode.Height / ($Width * $Height), 3)
-        }
-    }
-    $sizes = @($Modes | ForEach-Object { & $measure $_ })
-    $exact = @($sizes | Where-Object { $_.Width -eq $Width -and $_.Height -eq $Height })
-    if ($exact.Count -gt 0) {
-        return $exact[0]
-    }
+# Switches Windows to extend mode, which turns on every connected display. Returns before the layout has changed.
+function Switch-ToExtendMode {
+    & (Join-Path $env:windir 'System32\DisplaySwitch.exe') /extend
+}
 
-    $now = & $measure $Current
-    $sharp = @($sizes | Where-Object { -not $_.Enlarged })
-    if ($sharp.Count -eq 0) {
-        # The stream is larger than every resolution, so more pixels are better
-        $best = $sizes | Sort-Object -Property Fill, Pixels -Descending | Select-Object -First 1
+# Creates the virtual display with the plugin's options, and waits until it is ready. vdisplay reads the resolution,
+# client name and (by default) HDR from the SUNSHINE_CLIENT_* variables; $Width and $Height replace the resolution.
+# The monitor identity comes from its name, so a fixed name gives every client the same monitor.
+# The virtual display always becomes the primary display, since that is the display Sunshine streams.
+# Needs color.ps1. An earlier virtual display must be removed first, or it would count as one of the other displays.
+function New-VirtualDisplay([decimal]$RefreshRate, [int]$Width = 0, [int]$Height = 0) {
+    $rate = $RefreshRate.ToString([Globalization.CultureInfo]::InvariantCulture)
+    $vdisplayArgs = @('start', '--fps', $rate)
+    if ($Width -gt 0 -and $Height -gt 0) {
+        $vdisplayArgs += @('--width', "$Width", '--height', "$Height")
+    }
+    if ($env:SUNSHINE_PLUGIN_OPT_SHARED -eq 'true') {
+        $vdisplayArgs += @('--name', 'Sunshine')
+    }
+    $exclusive = $env:SUNSHINE_PLUGIN_OPT_EXCLUSIVE -eq 'true'
+    if ($exclusive) {
+        $vdisplayArgs += '--exclusive'
     }
     else {
-        $best = $sharp | Sort-Object -Property @{ Expression = 'Fill'; Descending = $true }, Pixels | Select-Object -First 1
+        $vdisplayArgs += '--primary'
     }
-    if (-not $best -or (-not $now.Enlarged -and $best.Fill -lt $now.Fill + 0.01)) {
-        return $now
+    switch ($env:SUNSHINE_PLUGIN_OPT_HDR) {
+        'on' { $vdisplayArgs += @('--hdr', 'true') }
+        'off' { $vdisplayArgs += '--no-hdr' }
     }
-    return $best
+
+    # Windows remembers a display layout for each set of connected monitors and applies it when that set appears again,
+    # so a client that once streamed with the other displays off gets them turned off again. Note which displays are on.
+    $displaysOn = $null
+    if (-not $exclusive) {
+        if (Test-Path $displayHelpers) {
+            $displaysOn = Get-DisplaysOn
+        }
+        else {
+            Write-Output "Can't keep the other displays on: $displayHelpers is missing"
+        }
+    }
+
+    Write-Output "Starting virtual display at $rate Hz for client $env:SUNSHINE_CLIENT_NAME"
+    $process = Start-Vdisplay $vdisplayArgs
+
+    # vdisplay waits for Windows to add the new monitor to the desktop, but depending on the saved display layout
+    # Windows may never do that on its own. If the display is not ready shortly after starting, switch to extend
+    # mode so Windows activates it. vdisplay restores the previous layout when the display is removed.
+    if (-not $process.WaitForExit(2000)) {
+        Write-Output 'Virtual display not active yet; switching Windows to extend mode'
+        Switch-ToExtendMode
+    }
+    $process.WaitForExit()
+
+    $code = $process.ExitCode
+    if ($code -ne 0) {
+        throw "vdisplay start failed with exit code $code; see $(Split-Path $vdisplayExe)\vdisplay.log"
+    }
+
+    if ($null -ne $displaysOn) {
+        Restore-DisplaysOn $displaysOn
+    }
+
+    if ($env:SUNSHINE_PLUGIN_OPT_SDR_10BIT -eq 'true') {
+        Enable-VirtualDisplayWideColor
+    }
+
+    $settle = [int]$env:SUNSHINE_PLUGIN_OPT_SETTLE_SECONDS
+    if ($settle -gt 0) {
+        Write-Output "Waiting $settle seconds for the display layout to settle"
+        Start-Sleep -Seconds $settle
+    }
+}
+
+# Sunshine ends a script after 30 seconds, and Moonlight gives up on resuming after as long. A second attempt at creating
+# the display is only made when the first one failed within this many seconds.
+$retrySeconds = 15
+
+# Removes the virtual display and creates it again in the client's exact mode. If that fails, it is created in the mode
+# it had, $Previous, so the application isn't left without its display.
+function Reset-VirtualDisplay($Previous) {
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+
+    # Stopping puts back the layout from before the stream, which New-VirtualDisplay then starts from
+    $code = Invoke-Vdisplay @('stop')
+    if ($code -ne 0) {
+        throw "vdisplay stop failed with exit code $code; see $(Split-Path $vdisplayExe)\vdisplay.log"
+    }
+
+    try {
+        New-VirtualDisplay (Get-StreamRefreshRate)
+    }
+    catch {
+        $reason = $_
+        if ($watch.Elapsed.TotalSeconds -ge $retrySeconds) {
+            throw "$reason. There is no time left to create the display as it was"
+        }
+        Write-Output "Warning: could not create the virtual display for the client: $reason"
+        Write-Output "Creating it as it was, at $($Previous.Width)x$($Previous.Height) $($Previous.Frequency) Hz"
+        New-VirtualDisplay $Previous.Frequency $Previous.Width $Previous.Height
+    }
+    Write-Output "Created the virtual display again in $([Math]::Round($watch.Elapsed.TotalSeconds, 1)) seconds"
 }
 
 # Picks the refresh rate for the virtual display from those it has: the wanted one, otherwise the next higher one,
-# otherwise the highest. Windows lists whole numbers, rounding rates such as 239.44 either way, so one within 1 Hz is the
+# otherwise $null. Windows lists whole numbers, rounding rates such as 239.44 either way, so one within 1 Hz is the
 # wanted one.
 function Select-VirtualRefreshRate([int[]]$Available, [decimal]$Wanted) {
     $same = @($Available | Where-Object { [Math]::Abs($_ - $Wanted) -le 1 } | Sort-Object { [Math]::Abs($_ - $Wanted) })
     if ($same.Count -gt 0) {
         return $same[0]
     }
-    $higher = @($Available | Where-Object { $_ -gt $Wanted } | Sort-Object)
-    if ($higher.Count -gt 0) {
-        return $higher[0]
-    }
-    return $Available | Sort-Object -Descending | Select-Object -First 1
+    return $Available | Where-Object { $_ -gt $Wanted } | Sort-Object | Select-Object -First 1
 }
 
-# Switches the running virtual display to the mode it has that suits the client best. The driver only offers a fixed
-# list besides the mode the display was created with, so the resolution can differ from the client's.
+# Gives the running virtual display the client's resolution, at its refresh rate or a higher one. The driver only offers
+# the mode the display was created with, scaled versions of it and common ones. When the client's isn't among them, the
+# display is created again.
 function Set-VirtualDisplayMode {
     $width = [int]$env:SUNSHINE_CLIENT_WIDTH
     $height = [int]$env:SUNSHINE_CLIENT_HEIGHT
@@ -232,18 +297,27 @@ function Set-VirtualDisplayMode {
     }
 
     $device = [DisplayManager]::GetDeviceName($virtual)
-    $modes = @([DisplayManager]::GetModes($device))
     $current = [DisplayManager]::GetCurrentMode($device)
-    $size = Select-StreamResolution $modes $width $height $current
-    $rates = @($modes | Where-Object { $_.Width -eq $size.Width -and $_.Height -eq $size.Height } |
-        ForEach-Object { [int]$_.Frequency } | Sort-Object -Unique)
-    $rate = if ($rates.Count -gt 0) { Select-VirtualRefreshRate $rates (Get-StreamRefreshRate) } else { [int]$current.Frequency }
-
+    $wanted = Get-StreamRefreshRate
     $was = "$($current.Width)x$($current.Height) $($current.Frequency) Hz"
-    if ($size.Width -eq $current.Width -and $size.Height -eq $current.Height -and [Math]::Abs($rate - $current.Frequency) -le 1) {
+    $sameSize = $current.Width -eq $width -and $current.Height -eq $height
+    if ($sameSize -and [Math]::Abs($current.Frequency - $wanted) -le 1) {
         Write-Output "Keeping the virtual display at $was for a ${width}x${height} client"
         return
     }
-    Write-Output "Switching the virtual display from $was to $($size.Width)x$($size.Height) $rate Hz for a ${width}x${height} client"
-    [DisplayManager]::SetMode($device, [uint32]$size.Width, [uint32]$size.Height, [uint32]$rate)
+
+    $rates = @([DisplayManager]::GetModes($device) | Where-Object { $_.Width -eq $width -and $_.Height -eq $height } |
+        ForEach-Object { [int]$_.Frequency } | Sort-Object -Unique)
+    $rate = Select-VirtualRefreshRate $rates $wanted
+    if ($null -eq $rate) {
+        Write-Output "The virtual display is at $was and doesn't have ${width}x${height} at $wanted Hz or more; creating it again"
+        Reset-VirtualDisplay $current
+        return
+    }
+    if ($sameSize -and [Math]::Abs($rate - $current.Frequency) -le 1) {
+        Write-Output "Keeping the virtual display at $was for a ${width}x${height} client"
+        return
+    }
+    Write-Output "Switching the virtual display from $was to ${width}x${height} $rate Hz"
+    [DisplayManager]::SetMode($device, [uint32]$width, [uint32]$height, [uint32]$rate)
 }

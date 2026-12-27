@@ -1,5 +1,5 @@
-# Switches the virtual display to the mode closest to the resuming client's when "Match the resolution when a client
-# resumes" is on. The display is never removed, so the application stays on it, and undo.ps1 needs nothing extra.
+# Gives the virtual display the resuming client's mode when "Match the resolution when a client resumes" is on, creating
+# the display again if it doesn't have that mode. The stream's temporary desktop is kept, and undo.ps1 needs nothing extra.
 
 $ErrorActionPreference = 'Stop'
 
@@ -9,8 +9,9 @@ if ($env:SUNSHINE_PLUGIN_OPT_REAPPLY_ON_RESUME -ne 'true') {
 }
 
 . (Join-Path $PSScriptRoot 'vdisplay.ps1')
+. (Join-Path $PSScriptRoot 'color.ps1')
 
-# The stream still works at the display's current resolution, so a problem here only warns.
+# The stream may still work on the display there is, so a problem here only warns.
 try {
     Set-VirtualDisplayMode
 }

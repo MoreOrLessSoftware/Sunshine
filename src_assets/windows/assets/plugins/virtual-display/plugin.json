@@ -1,7 +1,7 @@
 {
   "id": "virtual-display",
   "name": "Virtual Display",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "summary": "Creates a virtual display matching the client's resolution and frame rate while streaming.",
   "description": "Creates a virtual display that matches the client's resolution and frame rate for the length of the stream, then removes it. Uses sunshine-vdisplay and the SudoVDA driver.",
   "author": "Sunshine",
@@ -77,7 +77,7 @@
       "id": "reapply_on_resume",
       "type": "boolean",
       "label": "Match the resolution when a client resumes",
-      "description": "When a client resumes the running application at another resolution, switch the virtual display to the closest resolution it has. The display isn't created again, so only the resolution it was created with and common ones, such as 2560x1440, are available. Turn this off to keep the resolution from when the stream started.",
+      "description": "When a client resumes the running application at another resolution or a higher frame rate, give the virtual display the same mode. If the display doesn't have that mode, it is removed and created again, which takes a few seconds and can move or minimize the application's window. Turn this off to keep the display as it was when the stream started.",
       "default": true
     },
     {
