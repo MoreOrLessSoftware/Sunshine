@@ -2462,14 +2462,13 @@ TEST_F(PluginsConfigHttpTest, UpdatesAPluginFromItsFeed) {
   const auto feed = nlohmann::json {{"version", "2.0.0"}, {"url", "mine.zip"}, {"sha256", test_utils::zip::sha256_of(zip)}}.dump();
   std::vector<std::string> fetched;
   bool down = true;
-  plugins::set_fetcher_for_testing([&](const std::string &url, std::size_t, std::chrono::seconds, std::string &body, std::string &final_url, std::string &error) {
+  plugins::set_fetcher_for_testing([&](const std::string &url, std::size_t, std::chrono::seconds, std::string &body, std::string &error) {
     fetched.push_back(url);
     if (down) {
       error = "the test server is down";
       return false;
     }
     body = url.ends_with(".zip") ? zip : feed;
-    final_url = url;
     return true;
   });
   auto response = send("POST", "/plugins-update-test", R"({"id": "mine"})");
@@ -2500,9 +2499,8 @@ TEST_F(PluginsConfigHttpTest, UpdatesABundledPluginAndGoesBack) {
 
   const auto zip = test_utils::zip::make_zip({{"plugin.json", R"({"id": "p", "version": "2.0.0"})"}});
   const auto catalog = nlohmann::json {{"plugins", {{"p", {{"version", "2.0.0"}, {"url", "p.zip"}, {"sha256", test_utils::zip::sha256_of(zip)}}}}}}.dump();
-  plugins::set_fetcher_for_testing([&](const std::string &url, std::size_t, std::chrono::seconds, std::string &out, std::string &final_url, std::string &) {
+  plugins::set_fetcher_for_testing([&](const std::string &url, std::size_t, std::chrono::seconds, std::string &out, std::string &) {
     out = url.ends_with(".zip") ? zip : catalog;
-    final_url = url;
     return true;
   });
   plugins::set_catalog_url_for_testing("https://example.com/catalog.json");
@@ -2530,7 +2528,7 @@ TEST_F(PluginsConfigHttpTest, UpdatesABundledPluginAndGoesBack) {
 
 TEST_F(PluginsConfigHttpTest, ImportsFromAUrlBeforeAFolder) {
   std::vector<std::string> fetched;
-  plugins::set_fetcher_for_testing([&fetched](const std::string &url, std::size_t, std::chrono::seconds, std::string &, std::string &, std::string &error) {
+  plugins::set_fetcher_for_testing([&fetched](const std::string &url, std::size_t, std::chrono::seconds, std::string &, std::string &error) {
     fetched.push_back(url);
     error = "the test server is down";
     return false;

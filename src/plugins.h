@@ -346,11 +346,10 @@ namespace plugins {
    * @param max_bytes Largest response accepted.
    * @param timeout Longest the whole download may take.
    * @param body Receives the response.
-   * @param final_url Receives the address the response came from once redirects were followed.
    * @param error Receives the reason when the download fails.
    * @return `true` when the server answered 200 OK with no more than `max_bytes`.
    */
-  using fetcher_t = std::function<bool(const std::string &url, std::size_t max_bytes, std::chrono::seconds timeout, std::string &body, std::string &final_url, std::string &error)>;
+  using fetcher_t = std::function<bool(const std::string &url, std::size_t max_bytes, std::chrono::seconds timeout, std::string &body, std::string &error)>;
 
   /**
    * @brief Check whether a string can be used as a plugin ID.

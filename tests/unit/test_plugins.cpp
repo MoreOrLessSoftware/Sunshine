@@ -3625,7 +3625,7 @@ protected:
     PluginsTest::SetUp();
     plugins::load(paths());
     fs::create_directories(data_dir);  // so tests can check nothing is left in it
-    plugins::set_fetcher_for_testing([this](const std::string &url, std::size_t max_bytes, std::chrono::seconds timeout, std::string &body, std::string &final_url, std::string &fetch_error) {
+    plugins::set_fetcher_for_testing([this](const std::string &url, std::size_t max_bytes, std::chrono::seconds timeout, std::string &body, std::string &fetch_error) {
       fetched.push_back(url);
       limits.push_back(max_bytes);
       timeouts.push_back(timeout);
@@ -3634,8 +3634,7 @@ protected:
         fetch_error = std::format("couldn't download {}: the server answered 404", url);
         return false;
       }
-      body = it->second.first;
-      final_url = it->second.second.empty() ? url : it->second.second;
+      body = it->second;
       return true;
     });
   }
@@ -3645,10 +3644,9 @@ protected:
    *
    * @param url Address requested.
    * @param body Response.
-   * @param redirected_to Address the response comes from after redirects, or empty for `url`.
    */
-  void serve(const std::string &url, const std::string &body, const std::string &redirected_to = {}) {
-    served[url] = {body, redirected_to};
+  void serve(const std::string &url, const std::string &body) {
+    served[url] = body;
   }
 
   /**
@@ -3691,7 +3689,7 @@ protected:
     return plugins::import_url(url, id, updated, error);
   }
 
-  std::map<std::string, std::pair<std::string, std::string>> served;  ///< Responses and where they come from, by URL.
+  std::map<std::string, std::string> served;  ///< Responses, by URL.
   std::vector<std::string> fetched;  ///< URLs requested.
   std::vector<std::size_t> limits;  ///< Size limit of each request.
   std::vector<std::chrono::seconds> timeouts;  ///< Time limit of each request.
@@ -3716,9 +3714,9 @@ TEST_F(PluginsUrlImportTest, FeedUrls) {
 
 TEST_F(PluginsUrlImportTest, ImportsTheLatestReleaseOfAGitHubRepository) {
   const auto zip = plugin_zip("1.0.0");
-  // GitHub redirects the latest release to the tagged one, which the zip's relative address is resolved against
-  serve("https://github.com/me/my-plugin/releases/latest/download/latest.json", json {{"version", "1.0.0"}, {"url", "my-plugin.zip"}, {"sha256", boost::to_upper_copy(sha256_of(zip))}}.dump(), "https://github.com/me/my-plugin/releases/download/v1.0.0/latest.json");
-  serve("https://github.com/me/my-plugin/releases/download/v1.0.0/my-plugin.zip", zip);
+  // The zip's relative address is resolved against this one, not the storage address GitHub redirects it to
+  serve("https://github.com/me/my-plugin/releases/latest/download/latest.json", json {{"version", "1.0.0"}, {"url", "my-plugin.zip"}, {"sha256", boost::to_upper_copy(sha256_of(zip))}}.dump());
+  serve("https://github.com/me/my-plugin/releases/latest/download/my-plugin.zip", zip);
 
   ASSERT_EQ(import("https://github.com/me/my-plugin"), plugins::result_e::ok) << error;
   EXPECT_EQ(id, "my-plugin");
@@ -4138,7 +4136,7 @@ TEST_F(PluginsUrlImportTest, APluginRemovedWhileCheckingIsLeftOut) {
   serve_feed(feed, plugin_zip("1.0.0"));
   ASSERT_EQ(import(feed), plugins::result_e::ok) << error;
 
-  plugins::set_fetcher_for_testing([this](const std::string &, std::size_t, std::chrono::seconds, std::string &body, std::string &, std::string &) {
+  plugins::set_fetcher_for_testing([this](const std::string &, std::size_t, std::chrono::seconds, std::string &body, std::string &) {
     fs::remove_all(custom_dir / "my-plugin");
     plugins::rescan();
     body = json {{"version", "2.0.0"}, {"url", "a.zip"}, {"sha256", std::string(64, 'a')}}.dump();
@@ -4180,7 +4178,7 @@ TEST_F(PluginsTest, APluginForANewerSunshineIsTurnedDown) {
 class PluginsUpdateTest: public PluginsUrlImportTest {
 protected:
   static constexpr auto CATALOG = "https://example.com/latest/catalog.json";  ///< Address of the catalog.
-  static constexpr auto RELEASE = "https://example.com/r1/";  ///< Where the catalog redirects to, with the zip files.
+  static constexpr auto RELEASE = "https://example.com/latest/";  ///< Folder of the catalog, with the zip files.
 
   void SetUp() override {
     PluginsUrlImportTest::SetUp();
@@ -4210,7 +4208,7 @@ protected:
    */
   void serve_catalog(const json &node, const std::string &version, const std::string &id = "tool", int requires_api = 1) {
     const auto zip = make_zip({{"plugin.json", node.dump()}, {"install.ps1", "new\n"}, {"undo.ps1", "new\n"}});
-    serve(CATALOG, json {{"plugins", {{id, {{"version", version}, {"url", "tool.zip"}, {"sha256", sha256_of(zip)}, {"requires_api", requires_api}}}, {"broken", {{"version", "9.0.0"}}}}}}.dump(), std::string {RELEASE} + "catalog.json");
+    serve(CATALOG, json {{"plugins", {{id, {{"version", version}, {"url", "tool.zip"}, {"sha256", sha256_of(zip)}, {"requires_api", requires_api}}}, {"broken", {{"version", "9.0.0"}}}}}}.dump());
     serve(std::string {RELEASE} + "tool.zip", zip);
   }
 
@@ -4346,12 +4344,11 @@ TEST_F(PluginsUpdateTest, ScriptsAreNotReplacedWhileTheyMayRun) {
 
   // A stream that starts during the download
   app = false;
-  const auto zip = served.at(std::string {RELEASE} + "tool.zip").first;
-  const auto catalog = served.at(CATALOG).first;
-  plugins::set_fetcher_for_testing([&](const std::string &url, std::size_t, std::chrono::seconds, std::string &body, std::string &final_url, std::string &) {
+  const auto zip = served.at(std::string {RELEASE} + "tool.zip");
+  const auto catalog = served.at(CATALOG);
+  plugins::set_fetcher_for_testing([&](const std::string &url, std::size_t, std::chrono::seconds, std::string &body, std::string &) {
     app = url.ends_with(".zip");
     body = app ? zip : catalog;
-    final_url = std::string {RELEASE} + "catalog.json";
     return true;
   });
   EXPECT_EQ(plugins::update("tool", error), plugins::result_e::busy);
@@ -4394,7 +4391,7 @@ TEST_F(PluginsUpdateTest, ADownloadThatIsNotWhatTheCatalogSaysIsRefused) {
   EXPECT_TRUE(error.contains("invalid plugin id")) << error;
 
   serve_catalog(manifest("1.2.0"), "1.2.0");
-  served[std::string {RELEASE} + "tool.zip"].first += "x";
+  served[std::string {RELEASE} + "tool.zip"] += "x";
   EXPECT_EQ(plugins::update("tool", error), plugins::result_e::invalid);
   EXPECT_TRUE(error.contains("doesn't match the SHA-256")) << error;
 

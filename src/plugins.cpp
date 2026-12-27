@@ -122,7 +122,7 @@ namespace plugins {
     constexpr std::chrono::hours UPDATE_CHECK_INTERVAL {24};
 
     int run_script(const std::string &command, bool elevated, const std::map<std::string, std::string> &env, const fs::path &working_dir, const fs::path &log_file, std::stop_token stop);
-    bool fetch_https(const std::string &url, std::size_t max_bytes, std::chrono::seconds timeout, std::string &body, std::string &final_url, std::string &error);
+    bool fetch_https(const std::string &url, std::size_t max_bytes, std::chrono::seconds timeout, std::string &body, std::string &error);
 
     /**
      * @brief Check whether install scripts can run yet: on Windows, whether a user is signed in when one is needed.
@@ -2608,11 +2608,10 @@ namespace plugins {
      * @param max_bytes Largest response accepted.
      * @param timeout Longest the whole download may take.
      * @param body Receives the response.
-     * @param final_url Receives the address the response came from.
      * @param error Receives the reason when the download fails.
      * @return `true` when the server answered 200 OK with no more than `max_bytes`.
      */
-    bool fetch_https(const std::string &url, std::size_t max_bytes, std::chrono::seconds timeout, std::string &body, std::string &final_url, std::string &error) {
+    bool fetch_https(const std::string &url, std::size_t max_bytes, std::chrono::seconds timeout, std::string &body, std::string &error) {
       std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl {curl_easy_init(), &curl_easy_cleanup};
       if (!curl) {
         error = "couldn't start the download";
@@ -2676,11 +2675,6 @@ namespace plugins {
       if (status != 200) {
         error = std::format("couldn't download {}: the server answered {}", url, status);
         return false;
-      }
-      if (char *effective = nullptr; curl_easy_getinfo(curl.get(), CURLINFO_EFFECTIVE_URL, &effective) == CURLE_OK && effective) {
-        final_url = effective;
-      } else {
-        final_url = url;
       }
       return true;
     }
@@ -2955,7 +2949,8 @@ namespace plugins {
      *
      * @param node Feed or entry.
      * @param source What to call it in errors.
-     * @param base Address it came from, which the zip file's can be relative to.
+     * @param base Address it was requested from, which the zip file's can be relative to. Not the one it was redirected to:
+     *   GitHub redirects a release's files to separate addresses in its storage.
      * @param out Receives what it says.
      * @param error Receives the reason when it can't be used.
      * @return `true` when it has a version and the HTTPS address and checksum of a zip file.
@@ -2998,8 +2993,7 @@ namespace plugins {
      */
     result_e read_feed(const fetcher_t &fetch, const std::string &feed, std::chrono::seconds timeout, feed_t &out, std::string &error) {
       std::string body;
-      std::string final_url;
-      if (!fetch(feed, MAX_FEED_BYTES, timeout, body, final_url, error)) {
+      if (!fetch(feed, MAX_FEED_BYTES, timeout, body, error)) {
         return result_e::unavailable;
       }
 
@@ -3009,7 +3003,7 @@ namespace plugins {
       } catch (const std::exception &) {
         // Reported as a feed without what it needs
       }
-      return parse_feed(node, feed, final_url, out, error) ? result_e::ok : result_e::invalid;
+      return parse_feed(node, feed, feed, out, error) ? result_e::ok : result_e::invalid;
     }
 
     /**
@@ -3031,8 +3025,7 @@ namespace plugins {
      */
     result_e read_catalog(const fetcher_t &fetch, const std::string &url, std::chrono::seconds timeout, catalog_t &out, std::string &error) {
       std::string body;
-      std::string final_url;
-      if (!fetch(url, MAX_FEED_BYTES, timeout, body, final_url, error)) {
+      if (!fetch(url, MAX_FEED_BYTES, timeout, body, error)) {
         return result_e::unavailable;
       }
 
@@ -3049,7 +3042,7 @@ namespace plugins {
       for (const auto &[id, entry] : node["plugins"].items()) {
         feed_t latest;
         std::string reason;
-        if (parse_feed(entry, std::format("the entry for '{}'", id), final_url, latest, reason)) {
+        if (parse_feed(entry, std::format("the entry for '{}'", id), url, latest, reason)) {
           out[id] = std::move(latest);
         } else {
           BOOST_LOG(warning) << "Ignoring a plugin in the catalog ["sv << url << "]: "sv << reason;
@@ -3070,8 +3063,7 @@ namespace plugins {
      */
     result_e with_package(const fetcher_t &fetch, const fs::path &data_dir, const feed_t &latest, const std::function<result_e(const fs::path &root)> &use, std::string &error) {
       std::string zip;
-      std::string final_url;
-      if (!fetch(latest.package_url, MAX_PACKAGE_BYTES, DOWNLOAD_TIMEOUT, zip, final_url, error)) {
+      if (!fetch(latest.package_url, MAX_PACKAGE_BYTES, DOWNLOAD_TIMEOUT, zip, error)) {
         return result_e::unavailable;
       }
       if (sha256_hex(zip) != latest.sha256) {
