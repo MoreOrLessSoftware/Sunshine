@@ -27,7 +27,7 @@ Bundled plugins:
 - **Nyrna**: a *Suspend* / *Resume* client command, with a notification showing what is suspended.
 - **Virtual Controllers**: a light-weight input driver that shows client controllers to games as Xbox Series or DualSense controllers, chosen automatically, per application or client, or from the client's in-stream menu.
 - **Virtual HID**: manage the optional Virtual HID driver license and status.
-- **Stadia Controller**: use a Stadia Controller over Wi-Fi as a virtual Xbox controller, with a live view of its buttons and optional headset audio.
+- **Stadia Controller**: use a Stadia Controller over Wi-Fi as a virtual Xbox controller, with a live view of its buttons and optional headset audio ([screenshot](https://raw.githubusercontent.com/MoreOrLessSoftware/Sunshine/mlsoft-custom/screenshots/plugin_stadia.webp)). Microphone not yet supported. With [MoreOrLessSoftware moonlight-qt](https://github.com/MoreOrLessSoftware/moonlight-qt), the controller's Assistant button opens the in-stream overlay menu and controls it.
 - **Latency Test**: a test pattern for measuring latency and pacing with a phone camera (read more: [ML Latency Analyzer](https://github.com/MoreOrLessSoftware/latency-analyzer))
 
 [![Virtual Display plugin](./screenshots/plugin_virtual_display.webp)](https://raw.githubusercontent.com/MoreOrLessSoftware/Sunshine/mlsoft-custom/screenshots/plugin_virtual_display.webp)
