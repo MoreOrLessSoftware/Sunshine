@@ -3585,6 +3585,12 @@ TEST(PluginsBundledTest, VirtualDisplayManifestIsValid) {
   const auto reapply = std::ranges::find(manifest->options, "reapply_on_resume", &plugins::option_t::id);
   ASSERT_NE(reapply, manifest->options.end());
   EXPECT_EQ(reapply->default_value, true);
+  const auto exclusive = std::ranges::find(manifest->options, "exclusive", &plugins::option_t::id);
+  ASSERT_NE(exclusive, manifest->options.end());
+  EXPECT_EQ(exclusive->default_value, true);
+  const auto multiplier = std::ranges::find(manifest->options, "fps_multiplier", &plugins::option_t::id);
+  ASSERT_NE(multiplier, manifest->options.end());
+  EXPECT_EQ(multiplier->default_value, 4);
 }
 
 TEST(PluginsBundledTest, DisplayManagerManifestIsValid) {
