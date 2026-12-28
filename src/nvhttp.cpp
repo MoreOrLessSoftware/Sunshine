@@ -28,6 +28,7 @@
 #include "client_commands.h"
 #include "config.h"
 #include "display_device.h"
+#include "display_version.h"
 #include "file_handler.h"
 #include "globals.h"
 #include "httpcommon.h"
@@ -1409,6 +1410,11 @@ namespace nvhttp {
 
     auto current_appid = proc::proc.running();
     tree.put("root.PairStatus", pair_status);
+    // The versions above are GeForce Experience's, which clients expect. This is ours, for paired
+    // clients to show.
+    if (pair_status == 1) {
+      tree.put("root.MlVersion", std::string {display_version()});
+    }
     if (pair_status == 1 && current_appid > 0) {
       put_current_launch_args(tree, proc::proc.launch_args());
     }
