@@ -187,6 +187,45 @@ namespace amf_direct {
     return groups;
   }
 
+  std::optional<tile_buffer_t> split_tile_buffer(const std::uint8_t *data, std::size_t size, std::size_t previous_total, int next_tile, int tile_bits) {
+    const auto aligned = [](std::size_t value) {
+      return (value + 7) / 8 * 8;
+    };
+    const auto first_start = aligned(previous_total);
+
+    // Joined buffers have been seen one after another, each whole. In case AMF hands over the
+    // tiles where it wrote them instead, that is tried too: the sizes have to add up either way.
+    for (const bool whole_buffers : {true, false}) {
+      tile_buffer_t result;
+      result.next_tile = next_tile;
+      auto start = first_start;  // Where the tile starts in the frame
+      std::size_t offset = 0;  // Where the tile starts in the buffer
+      std::size_t accounted = 0;  // The running totals so far, added up
+      while (offset < size) {
+        const auto bytes = obu_bytes(data + offset, size - offset, true);
+        const auto groups = tile_groups(data + offset, bytes, tile_bits);
+        if (groups.size() != 1 || groups.front().start != result.next_tile || groups.front().end < groups.front().start) {
+          break;
+        }
+
+        result.total = start + bytes;
+        if (result.total > size - accounted) {
+          break;
+        }
+        accounted += result.total;
+        result.tiles.push_back({offset, bytes});
+        result.next_tile = groups.front().end + 1;
+        if (accounted == size) {
+          return result;
+        }
+
+        start = aligned(result.total);
+        offset = whole_buffers ? accounted : start - first_start;
+      }
+    }
+    return std::nullopt;
+  }
+
   std::string describe_obus(const std::uint8_t *data, std::size_t size) {
     std::string result;
     std::size_t offset = 0;
@@ -975,6 +1014,11 @@ namespace amf_direct {
     int held_start = -1;  // The first tile held
     int held_next = -1;  // The tile expected after the ones held
 
+    // The frame's running total, which AMF's buffer sizes tell the tiles from leftover bytes by.
+    // See split_tile_buffer(). Unknown once a buffer doesn't add up: then the tiles held above
+    // are all there is to go by for the rest of the frame.
+    std::optional<std::size_t> running_total = 0;
+
     for (int query = 0; query < max_queries; ++query) {
       amf::AMFDataPtr data;
       const auto res = impl->encoder->QueryOutput(&data);
@@ -1001,13 +1045,28 @@ namespace amf_direct {
       // An HEVC slice buffer holds the slice alone, but an AV1 tile buffer is followed by
       // leftover bytes that AV1 decoders don't skip
       auto used = bytes;
-      std::size_t released = 0;  // Held tiles from the buffer before that go in ahead of this one
+      std::size_t released = 0;  // Bytes sent with this buffer besides its first tile
+      std::optional<tile_buffer_t> split;  // The buffer's tiles, when its size adds up
       if (impl->av1()) {
         used = obu_bytes(native, bytes, impl->part_output);
         if (impl->part_output && used != obu_bytes(native, bytes)) {
           ++impl->leftover_obus;
         }
 
+        if (next_tile >= 0 && running_total) {
+          split = split_tile_buffer(native, bytes, *running_total, next_tile, impl->tile_bits);
+          running_total = split ? std::optional {split->total} : std::nullopt;
+        }
+      }
+      if (split) {
+        next_tile = split->next_tile;
+        if (split->tiles.size() > 1) {
+          ++impl->joined_tiles;
+        }
+        if (buffers < buffer_tiles.size()) {
+          buffer_tiles[buffers++] = {used, bytes, next_tile, {-1, -1, 0, 0}};
+        }
+      } else if (impl->av1()) {
         const auto own = tile_groups(native, used, impl->tile_bits);
         if (!held.empty()) {
           const auto own_start = own.empty() ? -1 : own.front().start;
@@ -1063,6 +1122,14 @@ namespace amf_direct {
         }
       }
       frame.data.insert(frame.data.end(), native, native + used);
+      if (split) {
+        // The first tile is in already
+        for (std::size_t i = 1; i < split->tiles.size(); ++i) {
+          const auto *tile = native + split->tiles[i].offset;
+          frame.data.insert(frame.data.end(), tile, tile + split->tiles[i].size);
+          released += split->tiles[i].size;
+        }
+      }
 
       amf_int64 buffer_type = 0;
       data->GetProperty(p.output_buffer_type, &buffer_type);

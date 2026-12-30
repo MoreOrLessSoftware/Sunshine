@@ -168,6 +168,46 @@ namespace amf_direct {
   std::vector<tile_group_t> tile_groups(const std::uint8_t *data, std::size_t size, int tile_bits);
 
   /**
+   * @brief The tiles found in one of AMF's AV1 tile buffers.
+   */
+  struct tile_buffer_t {
+    /**
+     * @brief Where a tile is in the buffer.
+     */
+    struct tile_t {
+      std::size_t offset;  ///< Where the tile's OBUs start, any headers before its tile group included.
+      std::size_t size;  ///< Bytes in the tile's OBUs.
+    };
+
+    std::vector<tile_t> tiles;  ///< The tiles, in order. Everything else in the buffer is left over.
+    int next_tile = 0;  ///< The tile that comes after them.
+    std::size_t total = 0;  ///< The frame's running total after them, for the next buffer.
+  };
+
+  /**
+   * @brief Find the tiles in one of AMF's AV1 tile buffers from the size AMF gives it.
+   *
+   * @details AMF writes a frame's tiles one after another, each starting at a multiple of 8
+   *          bytes, and hands each over in a buffer that starts at the tile. The buffer's size
+   *          isn't the tile's, though, but the frame's running total: where the tile ends,
+   *          counted from the start of the frame. So the buffer runs past the tile, into bytes
+   *          left over from earlier frames, which can hold an old copy of the next tile.
+   *
+   *          Now and then AMF joins the buffers of two or more tiles into one, whose size is their
+   *          running totals added up. The next tile then comes after the first one's leftover
+   *          bytes. Since the sizes have to add up exactly, an old copy of a tile isn't taken for
+   *          a real one.
+   *
+   * @param data The buffer.
+   * @param size Size of the buffer in bytes.
+   * @param previous_total The running total after the buffer before, 0 for a frame's first buffer.
+   * @param next_tile The tile the buffer should start with.
+   * @param tile_bits Bits that number a tile. See tile_groups().
+   * @return The tiles, or nothing if the buffer isn't laid out this way.
+   */
+  std::optional<tile_buffer_t> split_tile_buffer(const std::uint8_t *data, std::size_t size, std::size_t previous_total, int next_tile, int tile_bits);
+
+  /**
    * @brief Describe the OBUs in an AV1 bitstream, for the log.
    *
    * @param data The bitstream.

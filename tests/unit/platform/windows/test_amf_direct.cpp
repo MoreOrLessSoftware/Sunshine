@@ -8,9 +8,12 @@
 
 #ifdef _WIN32
   // standard includes
+  #include <algorithm>
   #include <chrono>
+  #include <cstddef>
   #include <cstdint>
   #include <string>
+  #include <utility>
   #include <vector>
 
   // local includes
@@ -214,6 +217,168 @@ TEST(AmfTileGroupsTest, MarksAFrameObuAsUnknown) {
   const auto groups = amf_direct::tile_groups(data.data(), data.size(), 2);
   ASSERT_EQ(groups.size(), 1u);
   EXPECT_EQ(groups[0].start, -1);
+}
+
+namespace {
+  /**
+   * @brief Writes a frame of four tiles and hands it over in buffers the way AMF does.
+   */
+  class amf_frame_t {
+  public:
+    /**
+     * @brief Write a frame over the leftover bytes of an earlier one.
+     *
+     * @param payloads Bytes in each tile after its tile numbers.
+     * @param fill What those bytes are, to tell frames apart.
+     * @param leftover What the memory held before.
+     */
+    amf_frame_t(const std::vector<std::size_t> &payloads, std::uint8_t fill, std::vector<std::uint8_t> leftover = {}):
+        memory {std::move(leftover)} {
+      memory.resize(4096);
+      std::size_t end = 0;
+      for (std::size_t i = 0; i < payloads.size(); ++i) {
+        std::vector<std::uint8_t> tile;
+        if (i == 0) {
+          tile = {0x12, 0x00, 0x1A, 0x01, 0xCC};  // Temporal delimiter and frame header
+        }
+        tile.insert(tile.end(), {0x22, static_cast<std::uint8_t>(payloads[i] + 1), static_cast<std::uint8_t>(0x80 | i << 5 | i << 3)});
+        tile.insert(tile.end(), payloads[i], fill);
+
+        const auto start = (end + 7) / 8 * 8;
+        std::ranges::copy(tile, memory.begin() + static_cast<std::ptrdiff_t>(start));
+        end = start + tile.size();
+        starts.push_back(start);
+        totals.push_back(end);
+        tiles.push_back(tile);
+      }
+    }
+
+    /**
+     * @brief Get the buffer AMF hands a tile over in.
+     *
+     * @param tile The tile.
+     * @return From where the tile starts, as many bytes as the frame's running total.
+     */
+    std::vector<std::uint8_t> buffer(std::size_t tile) const {
+      const auto from = memory.begin() + static_cast<std::ptrdiff_t>(starts[tile]);
+      return {from, from + static_cast<std::ptrdiff_t>(totals[tile])};
+    }
+
+    /**
+     * @brief Get the buffer AMF hands several tiles over in when it joins their buffers.
+     *
+     * @param first The first tile.
+     * @param last The last tile.
+     * @return The tiles' buffers, one after another.
+     */
+    std::vector<std::uint8_t> joined(std::size_t first, std::size_t last) const {
+      std::vector<std::uint8_t> result;
+      for (auto i = first; i <= last; ++i) {
+        const auto part = buffer(i);
+        result.insert(result.end(), part.begin(), part.end());
+      }
+      return result;
+    }
+
+    std::vector<std::uint8_t> memory;  ///< What AMF wrote, then what was there before.
+    std::vector<std::size_t> starts;  ///< Where each tile starts.
+    std::vector<std::size_t> totals;  ///< Where each tile ends, the size of its buffer.
+    std::vector<std::vector<std::uint8_t>> tiles;  ///< Each tile's OBUs.
+  };
+
+  /**
+   * @brief Put a frame's tiles back together from its buffers.
+   *
+   * @param buffers The buffers, in order.
+   * @return The tiles, or nothing if a buffer didn't add up.
+   */
+  std::vector<std::vector<std::uint8_t>> take_tiles(const std::vector<std::vector<std::uint8_t>> &buffers) {
+    std::vector<std::vector<std::uint8_t>> result;
+    std::size_t total = 0;
+    int next_tile = 0;
+    for (const auto &buffer : buffers) {
+      const auto split = amf_direct::split_tile_buffer(buffer.data(), buffer.size(), total, next_tile, 2);
+      if (!split) {
+        return {};
+      }
+      for (const auto &tile : split->tiles) {
+        const auto from = buffer.begin() + static_cast<std::ptrdiff_t>(tile.offset);
+        result.emplace_back(from, from + static_cast<std::ptrdiff_t>(tile.size));
+      }
+      total = split->total;
+      next_tile = split->next_tile;
+    }
+    return result;
+  }
+}  // namespace
+
+TEST(AmfSplitTileBufferTest, TakesATileFromEachBuffer) {
+  const amf_frame_t frame {{20, 31, 8, 45}, 0x55};
+  EXPECT_EQ(take_tiles({frame.buffer(0), frame.buffer(1), frame.buffer(2), frame.buffer(3)}), frame.tiles);
+}
+
+TEST(AmfSplitTileBufferTest, TakesEveryTileFromJoinedBuffers) {
+  const amf_frame_t frame {{20, 31, 8, 45}, 0x55};
+  EXPECT_EQ(take_tiles({frame.joined(0, 1), frame.buffer(2), frame.buffer(3)}), frame.tiles);
+  EXPECT_EQ(take_tiles({frame.buffer(0), frame.joined(1, 2), frame.buffer(3)}), frame.tiles);
+  EXPECT_EQ(take_tiles({frame.buffer(0), frame.buffer(1), frame.joined(2, 3)}), frame.tiles);
+  EXPECT_EQ(take_tiles({frame.joined(0, 1), frame.joined(2, 3)}), frame.tiles);
+  EXPECT_EQ(take_tiles({frame.joined(0, 2), frame.buffer(3)}), frame.tiles);
+  EXPECT_EQ(take_tiles({frame.joined(0, 3)}), frame.tiles);
+}
+
+TEST(AmfSplitTileBufferTest, LeavesOutTilesOfAnEarlierFrame) {
+  // Tiles the same sizes as the frame before's, so each buffer runs on into that frame's copy of
+  // the tiles after it: AMF hands a tile over before it has written the next
+  for (std::size_t size = 1; size <= 16; ++size) {
+    SCOPED_TRACE(size);
+    const std::vector<std::size_t> payloads(4, size);
+    const amf_frame_t earlier {payloads, 0x11};
+    const amf_frame_t frame {payloads, 0x55};
+
+    // The buffer of a tile, with the earlier frame after it
+    const auto buffer = [&](std::size_t tile) {
+      auto result = earlier.buffer(tile);
+      std::ranges::copy(frame.tiles[tile], result.begin());
+      return result;
+    };
+    auto joined = buffer(1);
+    const auto last_joined = buffer(2);
+    joined.insert(joined.end(), last_joined.begin(), last_joined.end());
+
+    EXPECT_EQ(take_tiles({buffer(0), buffer(1), buffer(2), buffer(3)}), frame.tiles);
+    EXPECT_EQ(take_tiles({buffer(0), joined, buffer(3)}), frame.tiles);
+  }
+}
+
+TEST(AmfSplitTileBufferTest, TakesTilesHandedOverWhereTheyWereWritten) {
+  const amf_frame_t frame {{20, 31, 8, 45}, 0x55};
+  const auto from = frame.memory.begin() + static_cast<std::ptrdiff_t>(frame.starts[1]);
+  const std::vector<std::uint8_t> both {from, from + static_cast<std::ptrdiff_t>(frame.totals[1] + frame.totals[2])};
+  EXPECT_EQ(take_tiles({frame.buffer(0), both, frame.buffer(3)}), frame.tiles);
+}
+
+TEST(AmfSplitTileBufferTest, RefusesASizeThatDoesNotAddUp) {
+  const amf_frame_t frame {{20, 31, 8, 45}, 0x55};
+  auto longer = frame.buffer(0);
+  longer.push_back(0);
+  EXPECT_FALSE(amf_direct::split_tile_buffer(longer.data(), longer.size(), 0, 0, 2));
+
+  // The running total before it makes the tile end past the buffer
+  const auto second = frame.buffer(1);
+  EXPECT_FALSE(amf_direct::split_tile_buffer(second.data(), second.size(), frame.totals[0] + 8, 1, 2));
+}
+
+TEST(AmfSplitTileBufferTest, RefusesAnotherTileThanTheNext) {
+  const amf_frame_t frame {{20, 31, 8, 45}, 0x55};
+  const auto third = frame.buffer(2);
+  EXPECT_FALSE(amf_direct::split_tile_buffer(third.data(), third.size(), frame.totals[1], 1, 2));
+}
+
+TEST(AmfSplitTileBufferTest, RefusesAFrameObuAndAnEmptyBuffer) {
+  const std::vector<std::uint8_t> data {0x32, 0x01, 0x00};
+  EXPECT_FALSE(amf_direct::split_tile_buffer(data.data(), data.size(), 0, 0, 2));
+  EXPECT_FALSE(amf_direct::split_tile_buffer(nullptr, 0, 0, 0, 2));
 }
 
 TEST(AmfPartTimingTest, DescribesNoFrames) {
