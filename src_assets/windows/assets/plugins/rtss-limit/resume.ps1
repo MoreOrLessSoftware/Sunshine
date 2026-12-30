@@ -1,4 +1,4 @@
-# Applies the resuming client's frame rate when "Re-apply the limit when a client resumes" is on.
+# Applies the resuming client's FPS limit or frame rate when "Re-apply the limit when a client resumes" is on.
 # The limits saved by do.ps1 when the stream started are kept, so undo.ps1 still restores the originals.
 
 $ErrorActionPreference = 'Stop'

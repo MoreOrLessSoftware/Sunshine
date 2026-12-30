@@ -122,10 +122,13 @@ function Set-RtssLimit([string]$name, [int]$limit, [int]$denominator) {
     }
 }
 
-# Returns the client's frame rate as an RTSS limit: an integer over a denominator, e.g. 5994/100 for 59.94 FPS.
-# Uses the thousandths Sunshine passes when it has them, otherwise hundredths, otherwise whole frames.
+# Returns the frame rate limit the client asked for, or else its frame rate, as an RTSS limit: an integer over a
+# denominator, e.g. 5994/100 for 59.94 FPS. For the frame rate, uses the thousandths Sunshine passes when it has them, otherwise hundredths, otherwise whole frames.
 function Get-RtssClientLimit {
-    if ($env:SUNSHINE_CLIENT_FPS_X1000) {
+    if ($env:SUNSHINE_CLIENT_FPS_LIMIT_X1000) {
+        $fpsX1000 = [long]$env:SUNSHINE_CLIENT_FPS_LIMIT_X1000
+    }
+    elseif ($env:SUNSHINE_CLIENT_FPS_X1000) {
         $fpsX1000 = [long]$env:SUNSHINE_CLIENT_FPS_X1000
     }
     elseif ($env:SUNSHINE_CLIENT_FPS_X100) {

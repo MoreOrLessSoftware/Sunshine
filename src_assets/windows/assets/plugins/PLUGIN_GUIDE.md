@@ -466,6 +466,7 @@ most recently launched or resumed it:
 | `SUNSHINE_CLIENT_WIDTH`, `SUNSHINE_CLIENT_HEIGHT` | The client's resolution.                                         |
 | `SUNSHINE_CLIENT_FPS`                  | The client's frame rate, as a whole number.                                 |
 | `SUNSHINE_CLIENT_FPS_X100`, `SUNSHINE_CLIENT_FPS_X1000` | The frame rate times 100 or 1000, for fractional rates.    |
+| `SUNSHINE_CLIENT_FPS_LIMIT_X1000`      | The frame rate limit for games the client asked for, times 1000. Not set when it asked for none. |
 | `SUNSHINE_CLIENT_HDR`                  | `true` or `false`.                                                          |
 | `SUNSHINE_CLIENT_GCMAP`                | The bitmap of connected gamepads.                                           |
 | `SUNSHINE_CLIENT_HOST_AUDIO`           | `true` when audio plays on this host.                                       |

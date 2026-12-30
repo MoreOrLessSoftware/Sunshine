@@ -71,6 +71,7 @@
     "env_client_audio_config": "The Audio Configuration requested by the client (2.0/5.1/7.1)",
     "env_client_enable_sops": "The client has requested the option to optimize the game for optimal streaming (true/false)",
     "env_client_fps": "The FPS requested by the client (int)",
+    "env_client_fps_limit_x1000": "The frame rate limit for games requested by the client multiplied by 1000, e.g. 97000 for 97 FPS (int). Not set if the client did not ask for a limit",
     "env_client_fps_x100": "The exact FPS requested by the client multiplied by 100, e.g. 5994 for 59.94 (int). Equals SUNSHINE_CLIENT_FPS * 100 if the client did not send an exact rate",
     "env_client_fps_x1000": "The exact FPS requested by the client multiplied by 1000, e.g. 71832 for 71.832 (int), as finely as RTSS takes a frame rate limit. Rounded from the client's rate in microhertz if it sent one, otherwise SUNSHINE_CLIENT_FPS_X100 * 10",
     "env_client_gcmap": "The requested gamepad mask, in a bitset/bitfield format (int)",

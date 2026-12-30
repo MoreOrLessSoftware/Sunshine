@@ -27,6 +27,28 @@ TEST(NvhttpEndSession, ReportsNothingToEndWhenIdle) {
   EXPECT_FALSE(nvhttp::end_session());
 }
 
+TEST(NvhttpFpsLimit, IsReadInThousandths) {
+  const auto read = [](const std::string &value) {
+    SimpleWeb::CaseInsensitiveMultimap args;
+    args.emplace("fpsLimitX1000", value);
+    return nvhttp::read_fps_limit_x1000(args);
+  };
+
+  EXPECT_EQ(read("97000"), 97000);
+  EXPECT_EQ(read("78500"), 78500);
+  EXPECT_EQ(read("1000"), 1000);
+  EXPECT_EQ(read("1000000"), 1000000);
+}
+
+TEST(NvhttpFpsLimit, IsNoneWhenMissingOrNotValid) {
+  EXPECT_EQ(nvhttp::read_fps_limit_x1000({}), 0);
+  for (const auto *value : {"", "0", "-97000", "999", "1000001", "99999999999", "97.5", "97000x", "vrr"}) {
+    SimpleWeb::CaseInsensitiveMultimap args;
+    args.emplace("fpsLimitX1000", value);
+    EXPECT_EQ(nvhttp::read_fps_limit_x1000(args), 0) << value;
+  }
+}
+
 TEST(NvhttpLaunchArgs, AreReadIntoTheLaunchSession) {
   rtsp_stream::launch_session_t launch_session {};
   boost::property_tree::ptree tree;

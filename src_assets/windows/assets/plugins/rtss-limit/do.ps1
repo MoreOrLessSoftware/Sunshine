@@ -1,4 +1,4 @@
-# Caps the selected RTSS profiles at the client's frame rate, remembering the previous limits for undo.ps1.
+# Caps the selected RTSS profiles at the client's FPS limit or frame rate, remembering the previous limits for undo.ps1.
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'rtss.ps1')

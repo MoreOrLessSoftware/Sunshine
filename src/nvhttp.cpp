@@ -7,6 +7,7 @@
 
 // standard includes
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <filesystem>
 #include <format>
@@ -503,6 +504,19 @@ namespace nvhttp {
     tree.put("root.<xmlattr>.status_message", "Failed to initialize video capture/encoding. Is a display connected and turned on?");
   }
 
+  int read_fps_limit_x1000(const args_t &args) {
+    constexpr int min_limit = 1'000;
+    constexpr int max_limit = 1'000'000;
+
+    const auto text = get_arg(args, "fpsLimitX1000", "");
+    int limit = 0;
+    const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), limit);
+    if (ec != std::errc {} || end != text.data() + text.size() || limit < min_limit || limit > max_limit) {
+      return 0;
+    }
+    return limit;
+  }
+
   /**
    * @brief Create launch session.
    *
@@ -539,6 +553,7 @@ namespace nvhttp {
     launch_session->fps_x100 = std::max(0, (int) util::from_view(get_arg(args, "clientRefreshRateX100", "0")));
     // The same to a millionth of a hertz, from Moonlight forks that match the host to their display
     launch_session->fps_uhz = std::max(0, (int) util::from_view(get_arg(args, "clientRefreshRateUhz", "0")));
+    launch_session->fps_limit_x1000 = read_fps_limit_x1000(args);
     launch_session->unique_id = (get_arg(args, "uniqueid", "unknown"));
     launch_session->appid = (int) util::from_view(get_arg(args, "appid", "unknown"));
     launch_session->enable_sops = util::from_view(get_arg(args, "sops", "0"));

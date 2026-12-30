@@ -327,6 +327,7 @@ namespace {
   constexpr auto SHORT_APP_CMD = "cmd /c ping -n 3 127.0.0.1 >nul";  ///< An app that ends by itself after two seconds.
   constexpr auto ECHO_CLIENT_CMD = "cmd /c echo client=%SUNSHINE_CLIENT_NAME%";  ///< Prints the client name variable.
   constexpr auto ECHO_EXTRA_CMD = "cmd /c echo extra=%SUNSHINE_TEST_EXTRA%";  ///< Prints a variable set on the command only.
+  constexpr auto ECHO_FPS_LIMIT_CMD = "cmd /c if defined SUNSHINE_CLIENT_FPS_LIMIT_X1000 (echo limit=%SUNSHINE_CLIENT_FPS_LIMIT_X1000%) else (echo no limit)";  ///< Prints the frame rate limit variable, or that there is none.
 #else
   /**
    * @brief Build a command that prints a line to the app's output.
@@ -367,6 +368,7 @@ namespace {
   constexpr auto SHORT_APP_CMD = "sleep 2";  ///< An app that ends by itself after two seconds.
   constexpr auto ECHO_CLIENT_CMD = "sh -c \"echo client=$SUNSHINE_CLIENT_NAME\"";  ///< Prints the client name variable.
   constexpr auto ECHO_EXTRA_CMD = "sh -c \"echo extra=$SUNSHINE_TEST_EXTRA\"";  ///< Prints a variable set on the command only.
+  constexpr auto ECHO_FPS_LIMIT_CMD = "sh -c \"env | grep -q ^SUNSHINE_CLIENT_FPS_LIMIT_X1000= && echo limit=$SUNSHINE_CLIENT_FPS_LIMIT_X1000 || echo no limit\"";  ///< Prints the frame rate limit variable, or that there is none.
 #endif
 
   /**
@@ -687,6 +689,21 @@ TEST_F(ProcessConnectCmdTest, ResumeSeesTheResumingClient) {
 
   process->connect(*make_session("resumer"));
   EXPECT_EQ(take_output(), (std::vector<std::string> {"client=resumer"}));
+}
+
+TEST_F(ProcessConnectCmdTest, CommandsSeeTheFrameRateLimitOnlyWhenTheClientSentOne) {
+  launch({}, {connect_cmd(ECHO_FPS_LIMIT_CMD, "")});
+  process->disconnect();
+
+  auto session = make_session("resumer");
+  session->fps_limit_x1000 = 97000;
+  process->connect(*session);
+  EXPECT_EQ(take_output(), (std::vector<std::string> {"limit=97000"}));
+  process->disconnect();
+
+  // The next client's launch doesn't keep the limit of the one before it
+  process->connect(*make_session("resumer"));
+  EXPECT_EQ(take_output(), (std::vector<std::string> {"no limit"}));
 }
 
 TEST_F(ProcessConnectCmdTest, CommandsSeeTheirOwnVariables) {

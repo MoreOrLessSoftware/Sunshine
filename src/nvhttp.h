@@ -404,6 +404,14 @@ namespace nvhttp {
   bool end_session();
 
   /**
+   * @brief Read the frame rate limit the client asked for.
+   *
+   * @param args Arguments of the launch or resume request, with the limit in thousandths of a frame per second in `fpsLimitX1000`.
+   * @return The limit in thousandths, or 0 when the client sent none, or one that isn't a number from 1 to 1000 FPS.
+   */
+  int read_fps_limit_x1000(const SimpleWeb::CaseInsensitiveMultimap &args);
+
+  /**
    * @brief Read the arguments the client sent for plugins into its launch session.
    *
    * @param tree Response to the request, which gets the error when the arguments are not valid.
