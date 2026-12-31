@@ -20,6 +20,7 @@
 
   // local includes
   #include "src/frame_trace.h"
+  #include "src/pyrowave_records.h"
 
 // Handle type of an image in the PyroWave C API (pyrowave_image)
 struct pyrowave_image_opaque;
@@ -223,15 +224,39 @@ namespace pyrowave {
      * Waits for the D3D11 work that drew the frame, encodes it, and makes further D3D11
      * work on the input textures wait until PyroWave has read them.
      *
-     * @param max_frame_size Largest encoded frame in bytes.
+     * @param max_frame_size Largest encoded frame in bytes, before any padding records.
+     * @param packet_payload Frame bytes per packet to lay the frame's records out on (see
+     *                       pyrowave_records.h), or 0 to give the frame as PyroWave packetizes it.
      * @param frame Receives the encoded frame. Its storage is reused, so passing in the
      *              buffer of an earlier frame avoids allocating a new one.
+     * @param layout Receives what laying out the frame did, all zero if it wasn't laid out.
      * @param trace Optional. Marked once the frame is flushed to the GPU, submitted, and encoded.
      * @return True on success.
      */
-    bool encode_frame(std::size_t max_frame_size, std::vector<std::uint8_t> &frame, frame_trace::trace_t *trace = nullptr);
+    bool encode_frame(std::size_t max_frame_size, std::size_t packet_payload, std::vector<std::uint8_t> &frame, records::layout_t &layout, frame_trace::trace_t *trace = nullptr);
 
   private:
+    /**
+     * @brief Wait for the submitted frame, then copy it out as PyroWave packetizes it.
+     *
+     * @param max_frame_size Largest encoded frame in bytes.
+     * @param frame Receives the frame.
+     * @param trace Optional. Marked once the frame is encoded.
+     * @return True on success.
+     */
+    bool read_packetized(std::size_t max_frame_size, std::vector<std::uint8_t> &frame, frame_trace::trace_t *trace);
+
+    /**
+     * @brief Wait for the submitted frame, then copy it out laid out in record framing.
+     *
+     * @param packet_payload Frame bytes per packet.
+     * @param frame Receives the frame.
+     * @param layout Receives what the layout did.
+     * @param trace Optional. Marked once the frame is encoded.
+     * @return True on success.
+     */
+    bool read_laid_out(std::size_t packet_payload, std::vector<std::uint8_t> &frame, records::layout_t &layout, frame_trace::trace_t *trace);
+
     /**
      * @brief Log PyroWave's GPU timings at debug level every few seconds, then start over.
      */
@@ -290,6 +315,10 @@ namespace pyrowave {
     std::size_t convert_busy = 0;  ///< Conversions not timed since the last report, as every set of queries was still in use.
     std::size_t convert_disjoint = 0;  ///< Conversions whose timestamps D3D11 reported as not comparable since the last report.
     std::size_t convert_unreadable = 0;  ///< Conversions whose query results couldn't be read since the last report.
+
+    int frame_width = 0;  ///< Encoded frame width.
+    int frame_height = 0;  ///< Encoded frame height.
+    bool frame_yuv444 = false;  ///< Whether frames are 4:4:4 rather than 4:2:0.
 
     struct handles_t;
     std::unique_ptr<handles_t> handles;  ///< PyroWave objects.

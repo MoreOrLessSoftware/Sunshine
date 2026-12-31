@@ -46,6 +46,7 @@ namespace pyrowave {
     decltype(&::pyrowave_encoder_encode_gpu) encoder_encode_gpu;  ///< pyrowave_encoder_encode_gpu
     decltype(&::pyrowave_encoder_compute_num_packets) encoder_compute_num_packets;  ///< pyrowave_encoder_compute_num_packets
     decltype(&::pyrowave_encoder_packetize) encoder_packetize;  ///< pyrowave_encoder_packetize
+    decltype(&::pyrowave_encoder_get_mapped_raw_bitstream) encoder_get_mapped_raw_bitstream;  ///< pyrowave_encoder_get_mapped_raw_bitstream
     decltype(&::pyrowave_encoder_destroy) encoder_destroy;  ///< pyrowave_encoder_destroy
   };
 
@@ -92,6 +93,7 @@ namespace pyrowave {
         resolve(api.encoder_encode_gpu, "pyrowave_encoder_encode_gpu");
         resolve(api.encoder_compute_num_packets, "pyrowave_encoder_compute_num_packets");
         resolve(api.encoder_packetize, "pyrowave_encoder_packetize");
+        resolve(api.encoder_get_mapped_raw_bitstream, "pyrowave_encoder_get_mapped_raw_bitstream");
         resolve(api.encoder_destroy, "pyrowave_encoder_destroy");
         if (!resolved) {
           return;
@@ -462,6 +464,10 @@ namespace pyrowave {
       return false;
     }
 
+    frame_width = width;
+    frame_height = height;
+    frame_yuv444 = yuv444;
+
     BOOST_LOG(info) << "PyroWave: encoding "sv << width << 'x' << height << (ten_bit ? " 10-bit"sv : " 8-bit"sv) << (yuv444 ? " 4:4:4"sv : " 4:2:0"sv);
     return true;
   }
@@ -559,7 +565,8 @@ namespace pyrowave {
     }
   }
 
-  bool d3d11_encoder::encode_frame(std::size_t max_frame_size, std::vector<std::uint8_t> &frame, frame_trace::trace_t *trace) {
+  bool d3d11_encoder::encode_frame(std::size_t max_frame_size, std::size_t packet_payload, std::vector<std::uint8_t> &frame, records::layout_t &layout, frame_trace::trace_t *trace) {
+    layout = {};
     if (!handles->encoder) {
       return false;
     }
@@ -608,13 +615,22 @@ namespace pyrowave {
       return false;
     }
 
+    if (!(packet_payload ? read_laid_out(packet_payload, frame, layout, trace) : read_packetized(max_frame_size, frame, trace))) {
+      return false;
+    }
+
+    report_performance();
+    return true;
+  }
+
+  bool d3d11_encoder::read_packetized(std::size_t max_frame_size, std::vector<std::uint8_t> &frame, frame_trace::trace_t *trace) {
     // One packet holds the whole frame: the RTP layer splits it up and adds FEC. The
     // boundary leaves room for the frame header on top of the rate-controlled payload.
     const std::size_t boundary = max_frame_size + 64 * 1024;
 
     // Waits for the encode to finish
     std::size_t num_packets = 0;
-    result = api->encoder_compute_num_packets(handles->encoder, boundary, &num_packets);
+    auto result = api->encoder_compute_num_packets(handles->encoder, boundary, &num_packets);
     if (trace) {
       trace->mark(frame_trace::point_e::encode_finished);
     }
@@ -634,8 +650,36 @@ namespace pyrowave {
       return false;
     }
     join_packets(frame, packets.data(), out_packets);
+    return true;
+  }
 
-    report_performance();
+  bool d3d11_encoder::read_laid_out(std::size_t packet_payload, std::vector<std::uint8_t> &frame, records::layout_t &layout, frame_trace::trace_t *trace) {
+    const void *bitstream = nullptr;
+    const void *metadata = nullptr;
+    std::size_t bitstream_size = 0;
+    std::size_t metadata_size = 0;
+
+    // Waits for the encode to finish
+    const auto result = api->encoder_get_mapped_raw_bitstream(handles->encoder, &bitstream, &bitstream_size, &metadata, &metadata_size);
+    if (trace) {
+      trace->mark(frame_trace::point_e::encode_finished);
+    }
+    if (result != PYROWAVE_SUCCESS || !bitstream || !metadata) {
+      BOOST_LOG(error) << "PyroWave: couldn't read the encoded frame ("sv << result << ')';
+      return false;
+    }
+
+    const records::raw_frame_t raw {
+      {static_cast<const std::uint8_t *>(bitstream), bitstream_size},
+      {static_cast<const records::raw_block_t *>(metadata), metadata_size / sizeof(records::raw_block_t)},
+      static_cast<std::uint32_t>(frame_width),
+      static_cast<std::uint32_t>(frame_height),
+      frame_yuv444,
+    };
+    if (!records::write_record_frame(raw, packet_payload, frame, layout)) {
+      BOOST_LOG(error) << "PyroWave: couldn't lay out an encoded frame in records"sv;
+      return false;
+    }
     return true;
   }
 

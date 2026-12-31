@@ -8,7 +8,9 @@
 
 // standard includes
 #include <algorithm>
+#include <array>
 #include <cstdint>
+#include <numeric>
 #include <random>
 #include <span>
 #include <utility>
@@ -23,6 +25,7 @@ namespace {
   constexpr std::size_t payload = 1392 - 16;  ///< Frame bytes per packet for the usual packet size.
   constexpr std::uint32_t width = 1920;  ///< Width of the test frames.
   constexpr std::uint32_t height = 1080;  ///< Height of the test frames.
+  constexpr std::uint32_t sequence = 5;  ///< Sequence number of the test frames.
 
   /**
    * @brief Append a little-endian word.
@@ -47,22 +50,49 @@ namespace {
   }
 
   /**
-   * @brief Make a frame as PyroWave encodes it: the sequence header, then blocks by index.
+   * @brief A frame in the form PyroWave's encoder leaves it, owning its data.
+   */
+  struct test_frame_t {
+    std::vector<std::uint8_t> bitstream;  ///< The blocks' records.
+    std::vector<records::raw_block_t> blocks;  ///< Where each block is, by index.
+    bool yuv444 = false;  ///< Whether it's 4:4:4.
+
+    /**
+     * @brief View the frame as write_record_frame() takes it.
+     *
+     * @return The view.
+     */
+    records::raw_frame_t raw() const {
+      return {bitstream, blocks, width, height, yuv444};
+    }
+  };
+
+  /**
+   * @brief Make a frame as PyroWave encodes it, with its blocks in no particular order in memory.
    *
-   * @param sizes Size of each block in bytes, a multiple of four and at least 8.
+   * @param sizes Size of each block in bytes, a multiple of four and at least 8, or 0 for a block
+   *              with nothing in it.
    * @return The frame.
    */
-  std::vector<std::uint8_t> make_frame(const std::vector<std::size_t> &sizes) {
-    std::vector<std::uint8_t> frame;
-    append_u32(frame, 0x80000000u | (width - 1) | ((height - 1) << 14));
-    append_u32(frame, std::uint32_t(sizes.size()));
-    for (std::uint32_t i = 0; i < sizes.size(); i++) {
-      append_u32(frame, std::uint32_t(sizes[i] / 4) << 16);
-      append_u32(frame, i << 8);
+  test_frame_t make_frame(const std::vector<std::size_t> &sizes) {
+    test_frame_t frame;
+    frame.blocks.resize(sizes.size(), {0, 0});
+    std::vector<std::uint32_t> order(sizes.size());
+    std::iota(order.begin(), order.end(), 0u);
+    std::shuffle(order.begin(), order.end(), std::mt19937 {42});
+    for (const auto i : order) {
+      if (sizes[i] == 0) {
+        continue;
+      }
+      frame.blocks[i] = {std::uint32_t(frame.bitstream.size() / 4), std::uint32_t(sizes[i] / 4)};
+      append_u32(frame.bitstream, (std::uint32_t(sizes[i] / 4) << 16) | (sequence << 28));
+      append_u32(frame.bitstream, i << 8);
       for (std::size_t w = 2; w < sizes[i] / 4; w++) {
-        append_u32(frame, i * 7919 + std::uint32_t(w));
+        append_u32(frame.bitstream, i * 7919 + std::uint32_t(w));
       }
     }
+    // PyroWave's buffer is larger than what it holds
+    frame.bitstream.resize(frame.bitstream.size() + 256, 0xcd);
     return frame;
   }
 
@@ -71,14 +101,15 @@ namespace {
    *
    * @param count Blocks.
    * @param seed Random seed.
+   * @param empties Whether some blocks have nothing in them.
    * @return Sizes in bytes.
    */
-  std::vector<std::size_t> block_sizes(std::size_t count, unsigned seed) {
+  std::vector<std::size_t> block_sizes(std::size_t count, unsigned seed, bool empties = false) {
     std::mt19937 rng {seed};
     std::vector<std::size_t> sizes;
     for (std::size_t i = 0; i < count; i++) {
       const auto words = i % 37 == 0 ? 360 + rng() % 600 : 2 + rng() % 150;
-      sizes.push_back(words * 4);
+      sizes.push_back(empties && i % 5 == 3 ? 0 : words * 4);
     }
     return sizes;
   }
@@ -131,12 +162,100 @@ TEST(PyroWaveRecordsTest, CountsTheCoarsestBlocks) {
 TEST(PyroWaveRecordsTest, RejectsWhatIsNotAFrame) {
   std::vector<std::uint8_t> out;
   records::layout_t layout;
-  const std::vector<std::uint8_t> no_sequence_header(16, 0);
-  EXPECT_FALSE(records::write_record_frame(no_sequence_header, payload, out, layout));
+  const auto rejects = [&](const test_frame_t &frame) {
+    return !records::write_record_frame(frame.raw(), payload, out, layout);
+  };
+  const auto valid = make_frame({64, 64});
+  ASSERT_FALSE(rejects(valid));
 
-  auto truncated = make_frame({64, 64});
-  truncated.resize(truncated.size() - 4);
-  EXPECT_FALSE(records::write_record_frame(truncated, payload, out, layout));
+  auto no_blocks = valid;
+  no_blocks.blocks.clear();
+  EXPECT_TRUE(rejects(no_blocks));
+
+  auto no_bitstream = valid;
+  no_bitstream.bitstream.clear();
+  no_bitstream.blocks = {{0, 0}, {0, 0}};
+  EXPECT_TRUE(rejects(no_bitstream));
+
+  auto truncated = valid;
+  truncated.bitstream.resize(124);
+  EXPECT_TRUE(rejects(truncated));
+
+  auto starts_past_the_end = valid;
+  starts_past_the_end.blocks[1].offset_words = 0xffffffff;
+  EXPECT_TRUE(rejects(starts_past_the_end));
+
+  auto smaller_than_its_header = valid;
+  smaller_than_its_header.blocks[1].words = 1;
+  EXPECT_TRUE(rejects(smaller_than_its_header));
+
+  auto larger_than_its_header_can_say = valid;
+  larger_than_its_header_can_say.bitstream.resize(0x1000 * 8);
+  larger_than_its_header_can_say.blocks[1].words = 0x1000;
+  EXPECT_TRUE(rejects(larger_than_its_header_can_say));
+}
+
+TEST(PyroWaveRecordsTest, WritesTheSequenceHeaderAsPyroWaveDoes) {
+  auto frame = make_frame({64, 0, 32});
+  std::vector<std::uint8_t> out;
+  records::layout_t layout;
+  ASSERT_TRUE(records::write_record_frame(frame.raw(), payload, out, layout));
+  EXPECT_EQ(read_u32(out.data()), 0x80000000u | (sequence << 28) | ((height - 1) << 14) | (width - 1));
+  // Only blocks that are sent count
+  EXPECT_EQ(read_u32(out.data() + 4), 2u);
+
+  frame.yuv444 = true;
+  ASSERT_TRUE(records::write_record_frame(frame.raw(), payload, out, layout));
+  EXPECT_EQ(read_u32(out.data() + 4), 2u | (1u << 26));
+}
+
+TEST(PyroWaveRecordsTest, SendsOnlyTheSequenceHeaderOfAFrameWithNothingInIt) {
+  const auto frame = make_frame({0, 0, 0});
+  std::vector<std::uint8_t> out;
+  records::layout_t layout;
+  ASSERT_TRUE(records::write_record_frame(frame.raw(), payload, out, layout));
+  EXPECT_EQ(out.size(), records::header_bytes);
+  EXPECT_EQ(layout.padding_bytes, 0u);
+}
+
+// What the layout gave when it read PyroWave's packetized frames, in two copies. Clients see no
+// difference as long as these hold.
+TEST(PyroWaveRecordsTest, LaysFramesOutAsItDidFromPacketizedFrames) {
+  struct expected_t {
+    std::size_t blocks;
+    unsigned seed;
+    bool empties;
+    std::size_t payload;
+    std::size_t size;
+    std::size_t critical_bytes;
+    std::size_t padding_bytes;
+    std::uint64_t hash;
+  };
+
+  constexpr std::array expected {
+    expected_t {1000, 1, false, 1376, 368976, 18984, 3888, 0x2f95a1de83cc173dull},
+    expected_t {1000, 1, false, 1008, 372160, 19548, 7072, 0xabbb5709b034aa3dull},
+    expected_t {5000, 2, true, 1376, 1485424, 17596, 12632, 0x9adb92f8cbf2d63eull},
+    expected_t {5000, 3, true, 1440, 1496040, 17612, 9616, 0x18edb5100b46a1ull},
+    expected_t {30, 4, true, 1376, 10020, 10020, 724, 0x93d8d2cbbf9457dcull},
+  };
+  // Reused from frame to frame, as buffers are when streaming
+  std::vector<std::uint8_t> out;
+  for (const auto &e : expected) {
+    const auto frame = make_frame(block_sizes(e.blocks, e.seed, e.empties));
+    records::layout_t layout;
+    ASSERT_TRUE(records::write_record_frame(frame.raw(), e.payload, out, layout));
+
+    // FNV-1a
+    std::uint64_t hash = 14695981039346656037ull;
+    for (const auto byte : out) {
+      hash = (hash ^ byte) * 1099511628211ull;
+    }
+    EXPECT_EQ(out.size(), e.size) << "seed " << e.seed;
+    EXPECT_EQ(layout.critical_bytes, e.critical_bytes) << "seed " << e.seed;
+    EXPECT_EQ(layout.padding_bytes, e.padding_bytes) << "seed " << e.seed;
+    EXPECT_EQ(hash, e.hash) << "seed " << e.seed;
+  }
 }
 
 TEST(PyroWaveRecordsTest, KeepsEveryBlockAndLinesThemUpWithPackets) {
@@ -144,10 +263,9 @@ TEST(PyroWaveRecordsTest, KeepsEveryBlockAndLinesThemUpWithPackets) {
   const auto frame = make_frame(sizes);
   std::vector<std::uint8_t> out;
   records::layout_t layout;
-  ASSERT_TRUE(records::write_record_frame(frame, payload, out, layout));
+  ASSERT_TRUE(records::write_record_frame(frame.raw(), payload, out, layout));
 
-  // The sequence header first, then every block once, as encoded
-  ASSERT_TRUE(std::equal(frame.begin(), frame.begin() + records::header_bytes, out.begin()));
+  // Every block once, as encoded
   std::vector<bool> seen(sizes.size(), false);
   std::size_t padding = 0;
   bool fine_seen = false;
@@ -164,6 +282,7 @@ TEST(PyroWaveRecordsTest, KeepsEveryBlockAndLinesThemUpWithPackets) {
     EXPECT_FALSE(seen[record.block_index]);
     seen[record.block_index] = true;
     EXPECT_EQ(record.size, sizes[record.block_index]);
+    EXPECT_TRUE(std::equal(out.begin() + record.offset, out.begin() + record.offset + record.size, frame.bitstream.begin() + frame.blocks[record.block_index].offset_words * 4));
     if (record.size + records::header_bytes <= payload) {
       EXPECT_EQ(first_packet, last_packet) << "block " << record.block_index << " crosses a packet boundary";
     }
@@ -181,18 +300,19 @@ TEST(PyroWaveRecordsTest, KeepsEveryBlockAndLinesThemUpWithPackets) {
     return b;
   }));
   EXPECT_EQ(padding, layout.padding_bytes);
-  EXPECT_EQ(out.size(), frame.size() + layout.padding_bytes);
+  const auto encoded_size = std::accumulate(sizes.begin(), sizes.end(), records::header_bytes);
+  EXPECT_EQ(out.size(), encoded_size + layout.padding_bytes);
 
   // Packing first-fit leaves little to pad (about 1% with these sizes, against about 20% when
   // records keep their order)
-  EXPECT_LT(layout.padding_bytes * 50, frame.size());
+  EXPECT_LT(layout.padding_bytes * 50, encoded_size);
 }
 
 TEST(PyroWaveRecordsTest, FlagsThePacketsThatStartWithARecord) {
   const auto frame = make_frame(block_sizes(1000, 2));
   std::vector<std::uint8_t> out;
   records::layout_t layout;
-  ASSERT_TRUE(records::write_record_frame(frame, payload, out, layout));
+  ASSERT_TRUE(records::write_record_frame(frame.raw(), payload, out, layout));
 
   const auto starts = records::record_start_packets(out, payload);
   ASSERT_EQ(starts.size(), records::packets_for(out.size(), payload));

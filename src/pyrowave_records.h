@@ -6,6 +6,7 @@
 
 // standard includes
 #include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -15,7 +16,10 @@
 /**
  * @brief PyroWave record framing, as the nonary (Vibepollo) host defines it.
  *
- * @details A PyroWave frame is an 8 byte sequence header followed by self-delimiting block
+ * @details The layout reads PyroWave's raw output, so each block is copied once, straight to where
+ *          it is sent from (write_record_frame()).
+ *
+ *          A PyroWave frame is an 8 byte sequence header followed by self-delimiting block
  *          records, each a whole number of 32-bit words. In record framing the frame may also
  *          hold padding records, `0xFFFFFFFF`, a word count N, then N zero words, which the
  *          client strips. The host uses them to line records up with the packets the frame is
@@ -103,22 +107,25 @@ namespace pyrowave::records {
     /**
      * @brief Finds the earliest remaining record no larger than a size.
      *
-     * @details Records are bucketed by size in words (12 bits in their header), each bucket
+     * @details Records are bucketed by size in words, each bucket
      *          holding its records in frame order. A min segment tree over the buckets keeps each
      *          one's earliest remaining record, so the earliest record of at most N words is a
      *          prefix minimum. Records only leave the front of their bucket, as both lookups take
-     *          a bucket's earliest.
+     *          a bucket's earliest. The tree is only as large as the largest record needs, which
+     *          keeps it in the CPU's fastest cache.
      */
     class fit_index_t {
     public:
-      static constexpr std::size_t none = std::numeric_limits<std::size_t>::max();  ///< No record found.
+      static constexpr std::uint32_t none = std::numeric_limits<std::uint32_t>::max();  ///< No record found.
 
       /**
        * @brief Index records by size.
        *
        * @param words Each record's size in words, in frame order.
+       * @param max_words Largest size any of them has.
        */
-      explicit fit_index_t(const std::vector<std::uint32_t> &words):
+      fit_index_t(const std::vector<std::uint32_t> &words, std::size_t max_words):
+          leaves(std::bit_ceil(max_words + 1)),
           heads(leaves + 1, 0),
           ends(leaves, 0),
           order(words.size()),
@@ -130,9 +137,9 @@ namespace pyrowave::records {
           heads[b + 1] += heads[b];
           ends[b] = heads[b + 1];
         }
-        std::vector<std::size_t> fill(heads.begin(), heads.end() - 1);
+        std::vector<std::uint32_t> fill(heads.begin(), heads.end() - 1);
         for (std::size_t i = 0; i < words.size(); i++) {
-          order[fill[words[i]]++] = i;
+          order[fill[words[i]]++] = std::uint32_t(i);
         }
         for (std::size_t b = 0; b < leaves; b++) {
           tree[leaves + b] = heads[b] < ends[b] ? order[heads[b]] : none;
@@ -148,11 +155,11 @@ namespace pyrowave::records {
        * @param max_words Largest size in words.
        * @return Its index, or none.
        */
-      std::size_t earliest_fitting(std::size_t max_words) const {
+      std::uint32_t earliest_fitting(std::size_t max_words) const {
         if (max_words == 0) {
           return none;
         }
-        std::size_t best = none;
+        std::uint32_t best = none;
         std::size_t lo = leaves;
         std::size_t hi = leaves + std::min(max_words, leaves - 1) + 1;
         while (lo < hi) {
@@ -174,7 +181,7 @@ namespace pyrowave::records {
        * @param words Size in words.
        * @return Its index, or none.
        */
-      std::size_t earliest_exact(std::size_t words) const {
+      std::uint32_t earliest_exact(std::size_t words) const {
         return words < leaves ? tree[leaves + words] : none;
       }
 
@@ -193,12 +200,11 @@ namespace pyrowave::records {
       }
 
     private:
-      static constexpr std::size_t leaves = 4096;  ///< Record sizes in words: 12 bits.
-
-      std::vector<std::size_t> heads;  ///< Per size, where its earliest remaining record is in order.
-      std::vector<std::size_t> ends;  ///< Per size, where its records end in order.
-      std::vector<std::size_t> order;  ///< Records grouped by size, in frame order.
-      std::vector<std::size_t> tree;  ///< Earliest remaining record per range of sizes.
+      std::size_t leaves;  ///< Record sizes in words the tree has room for, from 0. A power of two.
+      std::vector<std::uint32_t> heads;  ///< Per size, where its earliest remaining record is in order.
+      std::vector<std::uint32_t> ends;  ///< Per size, where its records end in order.
+      std::vector<std::uint32_t> order;  ///< Records grouped by size, in frame order.
+      std::vector<std::uint32_t> tree;  ///< Earliest remaining record per range of sizes.
     };
   }  // namespace detail
 
@@ -211,51 +217,87 @@ namespace pyrowave::records {
   };
 
   /**
+   * @brief Where one block is in PyroWave's raw output, as its metadata gives it.
+   */
+  struct raw_block_t {
+    std::uint32_t offset_words;  ///< Where the block's record starts in the bitstream, in 32-bit words.
+    std::uint32_t words;  ///< Size of its record in words, or 0 for a block with nothing in it, which isn't sent.
+  };
+
+  static_assert(sizeof(raw_block_t) == 8, "raw_block_t must match PyroWave's metadata");
+
+  /**
+   * @brief A frame as PyroWave's encoder leaves it in memory, before it's packetized.
+   */
+  struct raw_frame_t {
+    std::span<const std::uint8_t> bitstream;  ///< The blocks' records, in whatever order the GPU finished them.
+    std::span<const raw_block_t> blocks;  ///< Every block of the frame, by block index.
+    std::uint32_t width;  ///< Frame width in pixels, at most 16384.
+    std::uint32_t height;  ///< Frame height in pixels, at most 16384.
+    bool yuv444;  ///< Whether chroma is full size, rather than 4:2:0.
+  };
+
+  /**
    * @brief Lay out an encoded frame in record framing.
    *
-   * @param bitstream The frame as PyroWave encoded it: the sequence header, then every block.
+   * @details Writes the sequence header as PyroWave's own packetizer does, then copies each block
+   *          from the raw output to its place. Blocks are found through the metadata alone.
+   *
+   * @param frame The frame as PyroWave encoded it.
    * @param payload Frame bytes per packet, from packet_payload_bytes(). Not 0.
    * @param out Receives the laid out frame, reusing its storage.
    * @param layout Receives what the layout did.
-   * @return False if bitstream isn't a PyroWave frame, leaving out unspecified.
+   * @return False if frame isn't valid PyroWave output, leaving out unspecified.
    */
-  inline bool write_record_frame(std::span<const std::uint8_t> bitstream, std::size_t payload, std::vector<std::uint8_t> &out, layout_t &layout) {
-    using detail::read_u32;
-
+  inline bool write_record_frame(const raw_frame_t &frame, std::size_t payload, std::vector<std::uint8_t> &out, layout_t &layout) {
     struct record_t {
       std::size_t offset;
       std::size_t size;
-      std::uint32_t block_index;
     };
 
-    if (bitstream.size() < header_bytes || (read_u32(bitstream.data()) >> 31) == 0) {
+    if (frame.blocks.empty()) {
       return false;
     }
-    std::vector<record_t> records;
-    for (std::size_t position = header_bytes; position < bitstream.size();) {
-      if (bitstream.size() - position < header_bytes) {
+    const auto coarse_blocks = coarse_block_count(frame.width, frame.height);
+    std::vector<record_t> coarse;
+    std::vector<record_t> fine;
+    fine.reserve(frame.blocks.size());
+    std::size_t total_bytes = header_bytes;
+    for (std::size_t i = 0; i < frame.blocks.size(); i++) {
+      const auto &block = frame.blocks[i];
+      if (block.words == 0) {
+        continue;
+      }
+      const auto offset = std::size_t(block.offset_words) * 4;
+      const auto size = std::size_t(block.words) * 4;
+      // A record's header has 12 bits for its size
+      if (size < header_bytes || block.words > 0xfff || offset > frame.bitstream.size() || size > frame.bitstream.size() - offset) {
         return false;
       }
-      const auto word0 = read_u32(bitstream.data() + position);
-      const std::size_t size = std::size_t((word0 >> 16) & 0xfff) * 4;
-      if ((word0 >> 31) != 0 || size < header_bytes || size > bitstream.size() - position) {
-        return false;
-      }
-      records.push_back({position, size, read_u32(bitstream.data() + position + 4) >> 8});
-      position += size;
+      (i < coarse_blocks ? coarse : fine).push_back({offset, size});
+      total_bytes += size;
     }
+
+    // Every block has the frame's sequence number. Like PyroWave, take it from where the first block is.
+    const auto first_offset = std::size_t(frame.blocks[0].offset_words) * 4;
+    if (first_offset > frame.bitstream.size() || frame.bitstream.size() - first_offset < 4) {
+      return false;
+    }
+    const auto sequence = detail::read_u32(frame.bitstream.data() + first_offset) & 0x70000000u;
 
     layout = {};
     out.clear();
-    out.reserve(bitstream.size() + bitstream.size() / 64);
-    out.insert(out.end(), bitstream.begin(), bitstream.begin() + header_bytes);
+    out.reserve(total_bytes + total_bytes / 64);
+    detail::append_u32(out, 0x80000000u | sequence | ((frame.height - 1) << 14) | (frame.width - 1));
+    detail::append_u32(out, std::uint32_t(coarse.size() + fine.size()) | (frame.yuv444 ? 1u << 26 : 0u));
 
     // Bytes left in the packet the next byte goes in (never 0)
     const auto room = [&]() {
       return payload - (out.size() + frame_header_bytes) % payload;
     };
     const auto place = [&](const record_t &record) {
-      out.insert(out.end(), bitstream.begin() + record.offset, bitstream.begin() + record.offset + record.size);
+      const auto *data = frame.bitstream.data() + record.offset;
+      out.insert(out.end(), data, data + record.size);
     };
     const auto pad = [&](std::size_t bytes) {
       detail::append_u32(out, padding_magic);
@@ -269,36 +311,29 @@ namespace pyrowave::records {
       return record.size + header_bytes > payload;
     };
 
-    const auto sequence = read_u32(bitstream.data());
-    const auto coarse_blocks = coarse_block_count((sequence & 0x3fff) + 1, ((sequence >> 14) & 0x3fff) + 1);
-    std::vector<std::size_t> coarse;
-    std::vector<std::size_t> fine;
-    for (std::size_t i = 0; i < records.size(); i++) {
-      (records[i].block_index < coarse_blocks ? coarse : fine).push_back(i);
-    }
-
     for (const auto *group : {&coarse, &fine}) {
       // Oversized records first, wherever they start. One that would end 4 bytes before a
       // packet boundary is moved along by an empty padding record, as nothing could fill them.
-      std::vector<std::size_t> ordinary;
-      for (const auto i : *group) {
-        if (oversized(records[i])) {
-          if (records[i].size % payload == room() - 4) {
+      std::vector<record_t> ordinary;
+      ordinary.reserve(group->size());
+      for (const auto &record : *group) {
+        if (oversized(record)) {
+          if (record.size % payload == room() - 4) {
             pad(header_bytes);
           }
-          place(records[i]);
+          place(record);
         } else {
-          ordinary.push_back(i);
+          ordinary.push_back(record);
         }
       }
 
       // Then the rest, first-fit: what's left of a packet takes the earliest record that fits
       std::vector<std::uint32_t> words;
       words.reserve(ordinary.size());
-      for (const auto i : ordinary) {
-        words.push_back(std::uint32_t(records[i].size / 4));
+      for (const auto &record : ordinary) {
+        words.push_back(std::uint32_t(record.size / 4));
       }
-      detail::fit_index_t fit {words};
+      detail::fit_index_t fit {words, payload / 4};
       for (std::size_t left = ordinary.size(); left != 0;) {
         const auto bytes = room();
         auto chosen = fit.earliest_fitting(bytes / 4);
@@ -315,7 +350,7 @@ namespace pyrowave::records {
         }
         fit.remove(words[chosen]);
         --left;
-        place(records[ordinary[chosen]]);
+        place(ordinary[chosen]);
       }
 
       if (group == &coarse) {

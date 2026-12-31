@@ -924,26 +924,12 @@ namespace video {
       }
 
       auto frame = frame_buffers->take();
-      if (!packet_payload) {
-        if (!device->encode_frame(max_frame_size, frame, trace)) {
-          frame_buffers->give(std::move(frame));
-          return {};
-        }
-        return frame;
-      }
-
-      if (!device->encode_frame(max_frame_size, encoded, trace)) {
+      ::pyrowave::records::layout_t layout;
+      if (!device->encode_frame(max_frame_size, packet_payload, frame, layout, trace)) {
         frame_buffers->give(std::move(frame));
         return {};
       }
-      ::pyrowave::records::layout_t layout;
-      if (!::pyrowave::records::write_record_frame(encoded, packet_payload, frame, layout)) {
-        // Not what PyroWave should have made. Sent as it is, the client drops it.
-        if (!logged_layout_failure) {
-          BOOST_LOG(error) << "PyroWave: couldn't lay out an encoded frame in records"sv;
-          logged_layout_failure = true;
-        }
-        frame.assign(encoded.begin(), encoded.end());
+      if (!packet_payload) {
         return frame;
       }
       critical_bytes = layout.critical_bytes;
@@ -982,8 +968,6 @@ namespace video {
     AVRational fps;  ///< The stream's frame rate.
     std::size_t max_frame_size;  ///< Largest encoded frame in bytes.
     std::size_t packet_payload;  ///< Frame bytes per packet that records are laid out on, or 0 to send frames as encoded.
-    std::vector<std::uint8_t> encoded;  ///< The last frame as encoded, before its records were laid out.
-    bool logged_layout_failure = false;  ///< Whether a frame that couldn't be laid out was logged.
     std::size_t frames_laid_out = 0;  ///< Frames laid out since padding was last logged.
     std::size_t padding_bytes = 0;  ///< Bytes of padding records in those frames.
     std::size_t frame_bytes = 0;  ///< Bytes of those frames.

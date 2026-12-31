@@ -1615,13 +1615,15 @@ namespace platf::dxgi {
     /**
      * @brief Encode the frame converted by the last convert() call.
      *
-     * @param max_frame_size Largest encoded frame in bytes.
+     * @param max_frame_size Largest encoded frame in bytes, before any padding records.
+     * @param packet_payload Frame bytes per packet to lay the frame's records out on, or 0.
      * @param frame Receives the encoded frame, reusing its storage.
+     * @param layout Receives what laying out the frame did.
      * @param trace Optional. Marked as the encode passes each step.
      * @return True on success.
      */
-    bool encode_frame(std::size_t max_frame_size, std::vector<std::uint8_t> &frame, frame_trace::trace_t *trace) override {
-      return pyrowave.encode_frame(max_frame_size, frame, trace);
+    bool encode_frame(std::size_t max_frame_size, std::size_t packet_payload, std::vector<std::uint8_t> &frame, ::pyrowave::records::layout_t &layout, frame_trace::trace_t *trace) override {
+      return pyrowave.encode_frame(max_frame_size, packet_payload, frame, layout, trace);
     }
 
   private:

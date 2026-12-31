@@ -23,6 +23,7 @@
 #include "src/config.h"
 #include "src/frame_trace.h"
 #include "src/logging.h"
+#include "src/pyrowave_records.h"
 #include "src/thread_safe.h"
 #include "src/utility.h"
 #include "src/video_colorspace.h"
@@ -757,13 +758,16 @@ namespace platf {
     /**
      * @brief Encode the frame converted by the last convert() call.
      *
-     * @param max_frame_size Largest encoded frame in bytes.
+     * @param max_frame_size Largest encoded frame in bytes, before any padding records.
+     * @param packet_payload Frame bytes per packet to lay the frame's records out on, or 0 to
+     *                       give the frame as PyroWave packetizes it.
      * @param frame Receives the encoded frame. Its storage is reused, so it may be the
      *              buffer of an earlier frame.
+     * @param layout Receives what laying out the frame did, all zero if it wasn't laid out.
      * @param trace Optional. Marked as the encode passes each step.
      * @return True on success.
      */
-    virtual bool encode_frame(std::size_t max_frame_size, std::vector<std::uint8_t> &frame, frame_trace::trace_t *trace) = 0;
+    virtual bool encode_frame(std::size_t max_frame_size, std::size_t packet_payload, std::vector<std::uint8_t> &frame, ::pyrowave::records::layout_t &layout, frame_trace::trace_t *trace) = 0;
   };
 
   /**
