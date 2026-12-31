@@ -2,8 +2,8 @@
 #
 # Displays are turned on and off, and made primary, with the Windows display configuration functions
 # (QueryDisplayConfig and SetDisplayConfig). Resolutions and refresh rates are listed and set with
-# EnumDisplaySettingsEx and ChangeDisplaySettingsEx, which name refresh rates in whole hertz the way the Windows
-# settings do: 59 is 59.94 Hz and 60 is 60 Hz. The display layout from before the stream is saved in the data folder,
+# EnumDisplaySettingsEx and ChangeDisplaySettingsEx, which name refresh rates in whole hertz: 59 is 59.94 Hz, and 100 can
+# be 99.98 Hz. Get-DisplayRates finds the exact rates behind those names. The display layout from before the stream is saved in the data folder,
 # so the undo script can put it back.
 
 $displaySource = @'
@@ -499,6 +499,103 @@ public static class DisplayManager {
         return modes;
     }
 
+    [DllImport("dxgi.dll")]
+    static extern int CreateDXGIFactory1(ref Guid id, out IntPtr factory);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct OutputDesc {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+        public int Attached;
+        public int Rotation;
+        public IntPtr Monitor;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct DxgiMode {
+        public uint Width;
+        public uint Height;
+        public uint RateNumerator;
+        public uint RateDenominator;
+        public uint Format;
+        public uint ScanlineOrdering;
+        public uint Scaling;
+    }
+
+    delegate int EnumChildren(IntPtr self, uint index, out IntPtr child);
+    delegate int GetOutputDesc(IntPtr self, out OutputDesc desc);
+    delegate int GetDisplayModeList(IntPtr self, uint format, uint flags, ref uint count, IntPtr modes);
+
+    // Returns a method of a COM object by its place in the object's method table.
+    static T Method<T>(IntPtr self, int index) {
+        IntPtr method = Marshal.ReadIntPtr(Marshal.ReadIntPtr(self), index * IntPtr.Size);
+        return (T)(object)Marshal.GetDelegateForFunctionPointer(method, typeof(T));
+    }
+
+    // Returns the refresh rates DXGI lists for a display at a resolution. They have fractions, so 59.94 Hz isn't 59,
+    // but a rate can still be a rounded one: DXGI can say 100 for 99.98 Hz.
+    public static List<double> GetDxgiRates(string device, uint width, uint height) {
+        const uint FormatB8G8R8A8 = 87;
+        const uint IncludeScaledModes = 2;
+        List<double> rates = new List<double>();
+        Guid id = new Guid("770aae78-f26f-4dba-a829-253c83d1b387");  // IDXGIFactory1
+        IntPtr factory;
+        Check(CreateDXGIFactory1(ref id, out factory), "CreateDXGIFactory1");
+        IntPtr adapter;
+        for (uint a = 0; Method<EnumChildren>(factory, 7)(factory, a, out adapter) == 0; a++) {
+            IntPtr output;
+            for (uint o = 0; Method<EnumChildren>(adapter, 7)(adapter, o, out output) == 0; o++) {
+                OutputDesc desc;
+                uint count = 0;
+                GetDisplayModeList list = Method<GetDisplayModeList>(output, 8);
+                if (Method<GetOutputDesc>(output, 7)(output, out desc) == 0 && desc.DeviceName == device &&
+                    list(output, FormatB8G8R8A8, IncludeScaledModes, ref count, IntPtr.Zero) == 0 && count > 0) {
+                    int size = Marshal.SizeOf(typeof(DxgiMode));
+                    IntPtr buffer = Marshal.AllocHGlobal((int)count * size);
+                    try {
+                        if (list(output, FormatB8G8R8A8, IncludeScaledModes, ref count, buffer) == 0) {
+                            for (int i = 0; i < count; i++) {
+                                DxgiMode mode = (DxgiMode)Marshal.PtrToStructure(new IntPtr(buffer.ToInt64() + i * size), typeof(DxgiMode));
+                                if (mode.Width == width && mode.Height == height && mode.RateDenominator != 0) {
+                                    rates.Add((double)mode.RateNumerator / mode.RateDenominator);
+                                }
+                            }
+                        }
+                    }
+                    finally {
+                        Marshal.FreeHGlobal(buffer);
+                    }
+                }
+                Marshal.Release(output);
+            }
+            Marshal.Release(adapter);
+        }
+        Marshal.Release(factory);
+        return rates;
+    }
+
+    // Returns the exact refresh rate a display that is on runs at, from its pixel clock, or 0 when it isn't known.
+    // The rate Windows gives next to it can be rounded.
+    public static double GetSignalRate(Target target) {
+        const uint ModeInfoTarget = 2;
+        Config config = Query(OnlyActivePaths);
+        for (uint i = 0; i < config.PathCount; i++) {
+            uint index = U32(config.Paths, (int)i * PathSize + 32);
+            if (!ReadTarget(config, i).Is(target) || index >= config.ModeCount) {
+                continue;
+            }
+            int mode = (int)index * ModeSize;
+            double pixels = (double)U32(config.Modes, mode + 48) * U32(config.Modes, mode + 52);
+            if (U32(config.Modes, mode) == ModeInfoTarget && pixels > 0) {
+                return BitConverter.ToUInt64(config.Modes, mode + 16) / pixels;
+            }
+        }
+        return 0;
+    }
+
     // Sets the resolution and refresh rate of a display until it changes again.
     public static void SetMode(string device, uint width, uint height, uint frequency) {
         DevMode mode = NewDevMode();
@@ -544,26 +641,120 @@ function Get-ConnectionName([int]$technology) {
     }
 }
 
-# Picks the refresh rate to use from those a display supports at the client's resolution: the client's own rate when
-# the display has it, otherwise the highest one below it, otherwise the lowest one above it. A rate below the client's
-# is preferred because, with Desktop Duplication, a display refreshing well above the frame rate can hold each frame
-# back by several milliseconds before it is captured (seen at 119.88 Hz for a 97 fps stream), while games still run
-# at the client's frame rate on a slower display when they don't wait for v-sync. Rates are whole numbers the way
-# Windows lists them, where a rate just under a whole number (59.94) is listed as the number below it (59).
-function Select-RefreshRate([int[]]$Available, [decimal]$ClientFps) {
-    $wanted = [int][Math]::Floor($ClientFps + [decimal]0.01)
-    if ($Available -contains $wanted) {
-        return $wanted
+# Returns a display's EDID, the data it describes itself with, or $null when Windows has none for it.
+function Get-DisplayEdid([string]$DevicePath) {
+    # \\?\DISPLAY#BNQ7F5E#5&eb70393&e&UID265#{...} is DISPLAY\BNQ7F5E\5&eb70393&e&UID265 in the registry
+    $parts = $DevicePath -split '#'
+    if ($parts.Count -lt 3) {
+        return $null
     }
-    $lower = @($Available | Where-Object { $_ -lt $wanted } | Sort-Object -Descending)
-    if ($lower.Count -gt 0) {
-        return $lower[0]
+    $key = "HKLM:\SYSTEM\CurrentControlSet\Enum\DISPLAY\$($parts[1])\$($parts[2])\Device Parameters"
+    return (Get-ItemProperty -LiteralPath $key -Name EDID -ErrorAction SilentlyContinue).EDID
+}
+
+# Returns the resolutions and exact refresh rates of the detailed timings in an EDID, the display's own one first.
+# Timings in DisplayID blocks aren't read.
+function Get-EdidTimings([byte[]]$Edid) {
+    if (-not $Edid -or $Edid.Length -lt 128) {
+        return
     }
-    $higher = @($Available | Where-Object { $_ -gt $wanted } | Sort-Object)
-    if ($higher.Count -gt 0) {
-        return $higher[0]
+    $offsets = @(54, 72, 90, 108)
+    for ($block = 128; $block + 128 -le $Edid.Length; $block += 128) {
+        # A CTA extension, with the offset of its timings in its third byte
+        if ($Edid[$block] -eq 2 -and $Edid[$block + 2] -ge 4) {
+            for ($offset = $block + $Edid[$block + 2]; $offset + 18 -le $block + 127; $offset += 18) {
+                $offsets += $offset
+            }
+        }
+    }
+    foreach ($at in $offsets) {
+        $clock = ($Edid[$at] + 256 * $Edid[$at + 1]) * 10000
+        $interlaced = $Edid[$at + 17] -band 0x80
+        if ($clock -eq 0 -or $interlaced) {
+            continue
+        }
+        $width = $Edid[$at + 2] + 16 * ($Edid[$at + 4] -band 0xF0)
+        $height = $Edid[$at + 5] + 16 * ($Edid[$at + 7] -band 0xF0)
+        $totalWidth = $width + $Edid[$at + 3] + 256 * ($Edid[$at + 4] -band 0x0F)
+        $totalHeight = $height + $Edid[$at + 6] + 256 * ($Edid[$at + 7] -band 0x0F)
+        if ($width -and $height) {
+            [pscustomobject]@{ Width = $width; Height = $height; Rate = $clock / $totalWidth / $totalHeight }
+        }
+    }
+}
+
+# Returns the exact refresh rate (Rate) behind each whole one Windows lists (Listed), and the one it goes by (Nominal).
+# DxgiRates has the fraction of a
+# rate such as 59.94 Hz, but can give 100 for 99.98 Hz, which only the display's own timings tell. A resolution
+# without timings of its own is usually scaled to the display's native one, so it gets the native one's.
+function Get-ExactRates([int[]]$Listed, [double[]]$DxgiRates, $Timings, [int]$Width, [int]$Height) {
+    $rates = @(foreach ($whole in $Listed) {
+        # The highest one when two share a whole rate, so the rate isn't above what it's taken for
+        $rate = $DxgiRates | Where-Object { [Math]::Floor($_ + 0.001) -eq $whole } | Sort-Object -Descending | Select-Object -First 1
+        if (-not $rate) { $rate = $whole }
+        [pscustomobject]@{ Listed = $whole; Nominal = [double]$rate; Rate = [double]$rate }
+    })
+    $native = $Timings | Select-Object -First 1
+    $own = @($Timings | Where-Object { $_.Width -eq $Width -and $_.Height -eq $Height })
+    if ($own.Count -eq 0 -and $native) {
+        $own = @($Timings | Where-Object { $_.Width -eq $native.Width -and $_.Height -eq $native.Height })
+    }
+    foreach ($timing in ($own | Sort-Object Rate)) {
+        $closest = $rates | Sort-Object { [Math]::Abs($_.Nominal - $timing.Rate) } | Select-Object -First 1
+        if ($closest -and [Math]::Abs($closest.Nominal - $timing.Rate) -le $closest.Nominal * 0.0006) {
+            $closest.Rate = $timing.Rate
+        }
+    }
+    return $rates
+}
+
+# Returns the refresh rates a display supports at a resolution, as Get-ExactRates does.
+function Get-DisplayRates($Display, [string]$Device, [int]$Width, [int]$Height) {
+    $listed = @([DisplayManager]::GetModes($Device) | Where-Object { $_.Width -eq $Width -and $_.Height -eq $Height } |
+        ForEach-Object { [int]$_.Frequency } | Sort-Object -Unique)
+    if ($listed.Count -eq 0) {
+        return
+    }
+    $dxgi = @()
+    $timings = @()
+    try {
+        $dxgi = @([DisplayManager]::GetDxgiRates($Device, $Width, $Height))
+        $timings = @(Get-EdidTimings (Get-DisplayEdid $Display.DevicePath))
+    }
+    catch {
+        Write-Warning "Couldn't read the display's exact refresh rates: $_"
+    }
+    Get-ExactRates $listed $dxgi $timings $Width $Height
+}
+
+# How far apart two rates can be and still count as the same: a client's 59.94 fps is 59.9401 Hz.
+$rateTolerance = 0.005
+
+# Picks the refresh rate to use from the exact ones a display supports at the client's resolution: the highest one that
+# is above neither the client's frame rate nor the frame rate limit it asked for (0 for none), otherwise the lowest one
+# the display has. A rate below the frame rate is preferred to one above it because, with Desktop Duplication, a display
+# refreshing well above the frame rate can hold each frame back by several milliseconds before it is captured (seen at
+# 119.88 Hz for a 97 fps stream), while games still run at their frame rate on a slower display when they don't wait
+# for v-sync.
+function Select-RefreshRate([double[]]$Available, [double]$ClientFps, [double]$FpsLimit = 0) {
+    $highest = $ClientFps
+    if ($FpsLimit -gt 0 -and $FpsLimit -lt $highest) {
+        $highest = $FpsLimit
+    }
+    $rates = @($Available | Sort-Object -Descending)
+    $allowed = @($rates | Where-Object { $_ -le $highest + $rateTolerance })
+    if ($allowed.Count -gt 0) {
+        return $allowed[0]
+    }
+    if ($rates.Count -gt 0) {
+        return $rates[-1]
     }
     return $null
+}
+
+# Returns a rate for the log, with up to three decimals.
+function Format-Rate([double]$Rate) {
+    return $Rate.ToString('0.###', [Globalization.CultureInfo]::InvariantCulture)
 }
 
 # Saves the current layout, unless a layout saved by a stream that didn't end cleanly is still there, since that one
@@ -624,7 +815,11 @@ function Get-DisplayLabel($display) {
 function Set-StreamDisplay {
     $width = [uint32]$env:SUNSHINE_CLIENT_WIDTH
     $height = [uint32]$env:SUNSHINE_CLIENT_HEIGHT
-    $fps = if ($env:SUNSHINE_CLIENT_FPS_X100) { [decimal]$env:SUNSHINE_CLIENT_FPS_X100 / 100 } else { [decimal]$env:SUNSHINE_CLIENT_FPS }
+    $fps = if ($env:SUNSHINE_CLIENT_FPS_X1000) { [double]$env:SUNSHINE_CLIENT_FPS_X1000 / 1000 }
+    elseif ($env:SUNSHINE_CLIENT_FPS_X100) { [double]$env:SUNSHINE_CLIENT_FPS_X100 / 100 }
+    else { [double]$env:SUNSHINE_CLIENT_FPS }
+    # Only set when the client asked for a frame rate limit
+    $fpsLimit = if ($env:SUNSHINE_CLIENT_FPS_LIMIT_X1000) { [double]$env:SUNSHINE_CLIENT_FPS_LIMIT_X1000 / 1000 } else { 0 }
 
     $displays = Get-PhysicalDisplays
     $active = @($displays | Where-Object Active)
@@ -669,18 +864,36 @@ function Set-StreamDisplay {
         return
     }
     $device = [DisplayManager]::GetDeviceName($chosen)
-    $rates = @([DisplayManager]::GetModes($device) | Where-Object { $_.Width -eq $width -and $_.Height -eq $height } |
-        ForEach-Object { [int]$_.Frequency } | Sort-Object -Unique)
+    $rates = @(Get-DisplayRates $chosen $device $width $height)
     if ($rates.Count -eq 0) {
         Write-Output "$name does not support ${width}x${height}; leaving its resolution and refresh rate as they are"
         return
     }
-    $rate = Select-RefreshRate $rates $fps
-    $current = [DisplayManager]::GetCurrentMode($device)
-    if ($current.Width -eq $width -and $current.Height -eq $height -and $current.Frequency -eq $rate) {
-        Write-Output "$name is already at ${width}x${height} $rate Hz, the rate picked for a $fps fps client (available: $($rates -join ', ') Hz)"
-        return
+    # A display's 60 Hz can really be 60.02 Hz, which is still the one for a 60 fps client, so the lower of the two counts
+    foreach ($entry in $rates) {
+        $entry | Add-Member -NotePropertyName Counted -NotePropertyValue ([Math]::Min($entry.Nominal, $entry.Rate))
     }
-    Write-Output "Setting $name to ${width}x${height} $rate Hz for a $fps fps client (available: $($rates -join ', ') Hz)"
-    [DisplayManager]::SetMode($device, $width, $height, [uint32]$rate)
+    $counted = Select-RefreshRate $rates.Counted $fps $fpsLimit
+    $picked = $rates | Where-Object { $_.Counted -eq $counted } | Select-Object -First 1
+    $rate = $picked.Rate
+    $listed = $picked.Listed
+    $client = "$(Format-Rate $fps) fps client"
+    if ($fpsLimit -gt 0) {
+        $client += " with a $(Format-Rate $fpsLimit) fps limit"
+    }
+    $available = "available: $(($rates.Rate | Sort-Object | ForEach-Object { Format-Rate $_ }) -join ', ') Hz"
+    $current = [DisplayManager]::GetCurrentMode($device)
+    if ($current.Width -eq $width -and $current.Height -eq $height -and $current.Frequency -eq $listed) {
+        Write-Output "$name is already at ${width}x${height} $(Format-Rate $rate) Hz, the rate picked for a $client ($available)"
+    }
+    else {
+        Write-Output "Setting $name to ${width}x${height} $(Format-Rate $rate) Hz for a $client ($available)"
+        [DisplayManager]::SetMode($device, $width, $height, [uint32]$listed)
+    }
+
+    # The exact rates are partly worked out, so say so if the display really runs at another one
+    $signal = [DisplayManager]::GetSignalRate($chosen)
+    if ($signal -gt 0 -and [Math]::Abs($signal - $rate) -gt $rateTolerance) {
+        Write-Output "Warning: $name runs at $(Format-Rate $signal) Hz, not $(Format-Rate $rate) Hz"
+    }
 }
