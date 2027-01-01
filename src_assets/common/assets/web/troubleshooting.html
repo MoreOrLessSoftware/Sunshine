@@ -623,7 +623,16 @@
           }
         },
         traceStarted(trace) {
-          // To the second: the milliseconds are in session.json
+          const start = trace.manifest.started_unix_ms;
+          if (start) {
+            // In the browser's time zone, always on a 12-hour clock
+            const date = new Date(start);
+            const locale = document.documentElement.lang || undefined;
+            const day = date.toLocaleDateString(locale, { year: 'numeric', month: 'short', day: 'numeric' });
+            const time = date.toLocaleTimeString(locale, { hour: 'numeric', minute: '2-digit', second: '2-digit', hour12: true });
+            return `${day} @ ${time}`;
+          }
+          // Without the timestamp, the host's own time, to the second
           return (trace.manifest.started || trace.name).replace(/\.\d+$/, '');
         },
         traceDuration(trace) {
