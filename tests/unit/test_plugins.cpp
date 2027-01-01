@@ -3603,14 +3603,21 @@ TEST(PluginsBundledTest, DisplayManagerManifestIsValid) {
   EXPECT_FALSE(manifest->elevated);  // Display settings belong to the signed-in user's session
   EXPECT_TRUE(manifest->manages_display);  // Sunshine's own display device configuration would undo its changes
   EXPECT_FALSE(manifest->scripts.undo_script.empty());
-  ASSERT_EQ(manifest->options.size(), 3);
+  ASSERT_EQ(manifest->options.size(), 4);
   const auto &display = manifest->options[0];
   EXPECT_EQ(display.id, "display");
   EXPECT_EQ(display.default_value, "");  // Don't change: the current primary display
   EXPECT_EQ(display.choices_script, "choices.ps1");
   EXPECT_TRUE(plugins::is_overridable(display));
-  EXPECT_EQ(manifest->options[1].id, "exclusive");  // The same option IDs as Virtual Display
-  EXPECT_EQ(manifest->options[2].id, "new_desktop");
+  const auto &fallback = manifest->options[1];
+  EXPECT_EQ(fallback.id, "refresh_fallback");
+  EXPECT_EQ(fallback.default_value, "lower");
+  ASSERT_EQ(fallback.choices.size(), 2);
+  EXPECT_EQ(fallback.choices[0].value, "lower");
+  EXPECT_EQ(fallback.choices[1].value, "higher");
+  EXPECT_TRUE(plugins::is_overridable(fallback));
+  EXPECT_EQ(manifest->options[2].id, "exclusive");  // The same option IDs as Virtual Display
+  EXPECT_EQ(manifest->options[3].id, "new_desktop");
   EXPECT_TRUE(fs::is_regular_file(dir / "display.ps1"));
   EXPECT_TRUE(fs::is_regular_file(dir / "desktop.ps1"));
 }

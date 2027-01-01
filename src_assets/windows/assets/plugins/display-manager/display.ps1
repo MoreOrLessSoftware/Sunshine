@@ -730,26 +730,33 @@ function Get-DisplayRates($Display, [string]$Device, [int]$Width, [int]$Height) 
 # How far apart two rates can be and still count as the same: a client's 59.94 fps is 59.9401 Hz.
 $rateTolerance = 0.005
 
-# Picks the refresh rate to use from the exact ones a display supports at the client's resolution: the highest one that
-# is above neither the client's frame rate nor the frame rate limit it asked for (0 for none), otherwise the lowest one
-# the display has. A rate below the frame rate is preferred to one above it because, with Desktop Duplication, a display
-# refreshing well above the frame rate can hold each frame back by several milliseconds before it is captured (seen at
-# 119.88 Hz for a 97 fps stream), while games still run at their frame rate on a slower display when they don't wait
-# for v-sync.
-function Select-RefreshRate([double[]]$Available, [double]$ClientFps, [double]$FpsLimit = 0) {
-    $highest = $ClientFps
-    if ($FpsLimit -gt 0 -and $FpsLimit -lt $highest) {
-        $highest = $FpsLimit
+# Picks the refresh rate to use from the exact ones a display supports at the client's resolution. The one wanted is the
+# client's frame rate, or the frame rate limit it asked for (0 for none) when that is lower. Without it, Fallback picks
+# the next lower rate ("lower") or the next higher one ("higher"), or the closest on the other side when there is none.
+# Lower is the default because, with Desktop Duplication, a display refreshing well above the frame rate can hold each
+# frame back by several milliseconds before it is captured (seen at 119.88 Hz for a 97 fps stream), while games still run
+# at their frame rate on a slower display when they don't wait for v-sync.
+function Select-RefreshRate([double[]]$Available, [double]$ClientFps, [double]$FpsLimit = 0, [string]$Fallback = 'lower') {
+    $wanted = $ClientFps
+    if ($FpsLimit -gt 0 -and $FpsLimit -lt $wanted) {
+        $wanted = $FpsLimit
     }
-    $rates = @($Available | Sort-Object -Descending)
-    $allowed = @($rates | Where-Object { $_ -le $highest + $rateTolerance })
-    if ($allowed.Count -gt 0) {
-        return $allowed[0]
+    $rates = @($Available | Sort-Object)
+    if ($rates.Count -eq 0) {
+        return $null
     }
-    if ($rates.Count -gt 0) {
+    if ($Fallback -eq 'higher') {
+        $above = @($rates | Where-Object { $_ -ge $wanted - $rateTolerance })
+        if ($above.Count -gt 0) {
+            return $above[0]
+        }
         return $rates[-1]
     }
-    return $null
+    $below = @($rates | Where-Object { $_ -le $wanted + $rateTolerance })
+    if ($below.Count -gt 0) {
+        return $below[-1]
+    }
+    return $rates[0]
 }
 
 # Returns a rate for the log, with up to three decimals.
@@ -869,11 +876,14 @@ function Set-StreamDisplay {
         Write-Output "$name does not support ${width}x${height}; leaving its resolution and refresh rate as they are"
         return
     }
-    # A display's 60 Hz can really be 60.02 Hz, which is still the one for a 60 fps client, so the lower of the two counts
+    $fallback = if ($env:SUNSHINE_PLUGIN_OPT_REFRESH_FALLBACK -eq 'higher') { 'higher' } else { 'lower' }
+    # A display's 60 Hz can really be 60.02 Hz, which is still the one for a 60 fps client, so the lower of the two counts.
+    # When falling back to a higher rate the higher one does, so 99.98 Hz isn't passed over for a 100 fps client.
     foreach ($entry in $rates) {
-        $entry | Add-Member -NotePropertyName Counted -NotePropertyValue ([Math]::Min($entry.Nominal, $entry.Rate))
+        $value = if ($fallback -eq 'higher') { [Math]::Max($entry.Nominal, $entry.Rate) } else { [Math]::Min($entry.Nominal, $entry.Rate) }
+        $entry | Add-Member -NotePropertyName Counted -NotePropertyValue $value
     }
-    $counted = Select-RefreshRate $rates.Counted $fps $fpsLimit
+    $counted = Select-RefreshRate $rates.Counted $fps $fpsLimit $fallback
     $picked = $rates | Where-Object { $_.Counted -eq $counted } | Select-Object -First 1
     $rate = $picked.Rate
     $listed = $picked.Listed
@@ -881,7 +891,7 @@ function Set-StreamDisplay {
     if ($fpsLimit -gt 0) {
         $client += " with a $(Format-Rate $fpsLimit) fps limit"
     }
-    $available = "available: $(($rates.Rate | Sort-Object | ForEach-Object { Format-Rate $_ }) -join ', ') Hz"
+    $available = "available: $(($rates.Rate | Sort-Object | ForEach-Object { Format-Rate $_ }) -join ', ') Hz; fallback: next $fallback"
     $current = [DisplayManager]::GetCurrentMode($device)
     if ($current.Width -eq $width -and $current.Height -eq $height -and $current.Frequency -eq $listed) {
         Write-Output "$name is already at ${width}x${height} $(Format-Rate $rate) Hz, the rate picked for a $client ($available)"

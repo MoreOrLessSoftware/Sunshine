@@ -1,6 +1,6 @@
 # Sets up the physical display for the stream: optionally moves to a new desktop, turns on the chosen display (and off
-# the others when asked), makes it the primary display, and sets the client's resolution and the highest
-# refresh rate the display has that is above neither the client's frame rate nor the frame rate limit it asked for.
+# the others when asked), makes it the primary display, and sets the client's resolution and the
+# refresh rate for the client's frame rate or the lower frame rate limit it asked for, or the next lower or higher one.
 # A display problem only warns, since the stream still works on the displays as they are.
 
 $ErrorActionPreference = 'Stop'

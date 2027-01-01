@@ -3,7 +3,7 @@
   "name": "Display Manager",
   "version": "1.1.0",
   "summary": "Sets a physical display to the client's resolution and refresh rate while streaming.",
-  "description": "Sets a physical display to the client's resolution for the length of the stream, with the highest refresh rate the display has that isn't above the client's frame rate or the FPS limit chosen in MoreOrLessSoftware Moonlight (the lowest one it has when all are above), and makes it the primary display. Leaves the resolution as it is when the display doesn't support the client's. Puts back the previous display settings when the application quits.",
+  "description": "Sets a physical display to the client's resolution for the length of the stream, with the refresh rate that matches the client's frame rate, or the FPS limit chosen in MoreOrLessSoftware Moonlight when that is lower, and makes it the primary display. When the display doesn't have that rate, it uses the next lower or next higher one, as set below. Leaves the resolution as it is when the display doesn't support the client's. Puts back the previous display settings when the application quits.",
   "author": "Sunshine",
   "order": 100,
   "user_writable": ["."],
@@ -27,6 +27,17 @@
         {"value": "", "label": "Don't change"}
       ],
       "choices_script": "choices.ps1"
+    },
+    {
+      "id": "refresh_fallback",
+      "type": "choice",
+      "label": "When the exact refresh rate isn't available",
+      "description": "Refresh rate to use when the display doesn't have the client's frame rate, or the FPS limit when that is lower. A higher rate can delay each frame by a few milliseconds before it is captured; a lower one limits the frame rate of games that use V-Sync. When there is no rate on the chosen side, the closest one on the other side is used.",
+      "default": "lower",
+      "choices": [
+        {"value": "lower", "label": "Use the next lower one (recommended with V-Sync off)"},
+        {"value": "higher", "label": "Use the next higher one"}
+      ]
     },
     {
       "id": "exclusive",

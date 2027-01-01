@@ -43,8 +43,25 @@ Describe "Select-RefreshRate" {
         Select-RefreshRate @(144, 60, 100) 60 57 | Should -Be 60
     }
 
+    It "takes the next higher rate when asked to" {
+        Select-RefreshRate @(144, 60, 119.88) 97 0 "higher" | Should -Be 119.88
+        Select-RefreshRate @(60, 100, 120) 100 97 "higher" | Should -Be 100
+        Select-RefreshRate @(59.9401, 119.88) 60 0 "higher" | Should -Be 119.88
+    }
+
+    It "still uses the exact rate when asked for the next higher one" {
+        Select-RefreshRate @(60, 97, 100) 97 0 "higher" | Should -Be 97
+        Select-RefreshRate @(60, 97, 100) 100 97 "higher" | Should -Be 97
+        Select-RefreshRate @(50, 59.9401, 60) 59.94 0 "higher" | Should -Be 59.9401
+    }
+
+    It "takes the highest rate when asked for a higher one and all are below" {
+        Select-RefreshRate @(60, 120, 30) 144 0 "higher" | Should -Be 120
+    }
+
     It "returns nothing when the display lists no rates" {
         Select-RefreshRate @() 60 | Should -BeNullOrEmpty
+        Select-RefreshRate @() 60 0 "higher" | Should -BeNullOrEmpty
     }
 }
 
@@ -172,6 +189,7 @@ public class DisplayManager {
         Mock Get-EdidTimings { [pscustomobject]@{ Width = 3440; Height = 1440; Rate = 99.9816 } }
         Mock Save-DisplayLayout {}
         $names = "WIDTH", "HEIGHT", "FPS", "FPS_X100", "FPS_X1000", "FPS_LIMIT_X1000" | ForEach-Object { "Env:\SUNSHINE_CLIENT_$_" }
+        $names += "Env:\SUNSHINE_PLUGIN_OPT_REFRESH_FALLBACK"
     }
 
     BeforeEach {
@@ -192,7 +210,7 @@ public class DisplayManager {
     It "uses the display's 99.98 Hz for a 99.98 fps client, which Windows calls 100" {
         $env:SUNSHINE_CLIENT_FPS_X100 = "9998"
         $env:SUNSHINE_CLIENT_FPS_X1000 = "99982"
-        Set-StreamDisplay | Should -Match "99.982 Hz for a 99.982 fps client \(available: 30, 60, 99.982 Hz\)"
+        Set-StreamDisplay | Should -Match "99.982 Hz for a 99.982 fps client \(available: 30, 60, 99.982 Hz; fallback: next lower\)"
         [DisplayManager]::SetFrequency | Should -Be 100
     }
 
@@ -205,6 +223,30 @@ public class DisplayManager {
     It "uses the frame rate limit the client asked for, and logs it" {
         $env:SUNSHINE_CLIENT_FPS_LIMIT_X1000 = "97000"
         Set-StreamDisplay | Should -Match "60 Hz for a 100 fps client with a 97 fps limit \("
+        [DisplayManager]::SetFrequency | Should -Be 60
+    }
+
+    It "uses the next higher rate when set to, and logs it" {
+        $env:SUNSHINE_PLUGIN_OPT_REFRESH_FALLBACK = "higher"
+        $env:SUNSHINE_CLIENT_FPS_LIMIT_X1000 = "97000"
+        Set-StreamDisplay | Should -Match "99.982 Hz for a 100 fps client with a 97 fps limit \(.*; fallback: next higher\)"
+        [DisplayManager]::SetFrequency | Should -Be 100
+    }
+
+    It "doesn't pass over 99.98 Hz for a 100 fps client when set to the next higher rate" {
+        $env:SUNSHINE_PLUGIN_OPT_REFRESH_FALLBACK = "higher"
+        Mock Get-DisplayRates {
+            [pscustomobject]@{ Listed = 100; Nominal = 100.0; Rate = 99.9816 }
+            [pscustomobject]@{ Listed = 120; Nominal = 120.0; Rate = 120.0 }
+        }
+        Set-StreamDisplay | Should -Match "99.982 Hz for a 100 fps client \("
+        [DisplayManager]::SetFrequency | Should -Be 100
+    }
+
+    It "uses the next lower rate for an unknown setting" {
+        $env:SUNSHINE_PLUGIN_OPT_REFRESH_FALLBACK = "other"
+        $env:SUNSHINE_CLIENT_FPS = "97"
+        Set-StreamDisplay | Should -Match " 60 Hz for a 97 fps client \(.*; fallback: next lower\)"
         [DisplayManager]::SetFrequency | Should -Be 60
     }
 
@@ -232,7 +274,7 @@ public class DisplayManager {
 
     It "uses the whole rates when the exact ones can't be read" {
         [DisplayManager]::DxgiFails = $true
-        Set-StreamDisplay 3>$null | Should -Match "100 Hz for a 100 fps client \(available: 30, 60, 100 Hz\)"
+        Set-StreamDisplay 3>$null | Should -Match "100 Hz for a 100 fps client \(available: 30, 60, 100 Hz; fallback: next lower\)"
         [DisplayManager]::SetFrequency | Should -Be 100
     }
 }
